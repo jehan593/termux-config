@@ -56,17 +56,6 @@ eval "$(zoxide init bash)"
 
 # --- System Functions ---
 
-_termux_age_days() {
-    # $PREFIX's own mtime changes on every package install, so use the app data
-    # root (/data/data/com.termux), which is only created at app install.
-    local install_epoch=$(stat -c %Y "${PREFIX%/files/usr}")
-    echo $(( ($(date +%s) - install_epoch) / 86400 ))
-}
-
-tage() {
-    printfc "$NORD_SNOW_1" "%s day(s)" "$(_termux_age_days)"
-}
-
 # Battery and IP come from the Termux:API app (hundreds of ms up to seconds per
 # call), and sys runs on every shell start and every 'clear'. Cache both with a
 # short TTL and refresh the two queries in parallel when the cache expires.
@@ -133,7 +122,6 @@ sys() {
     printfc "$NORD_SNOW_1" "%s  %-12s %s" "󰍛" "Memory"     "$mem"
     printfc "$NORD_SNOW_1" "%s  %-12s %s" "󰋊" "Storage"    "$storage"
     printfc "$NORD_SNOW_1" "%s  %-12s %s" "󰏖" "Packages"   "$pkg_count"
-    printfc "$NORD_SNOW_1" "%s  %-12s %s" "󰃭" "Age"        "$(_termux_age_days) day(s)"
     printfc "$NORD_SNOW_1" "%s  %-12s %s" "󱊟" "Battery"    "$batt_status"
     printfc "$NORD_SNOW_1" "%s  %-12s %s" ""  "Shell"      "Bash ${BASH_VERSION%%(*}"
 
