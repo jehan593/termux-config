@@ -68,7 +68,7 @@ _sys_refresh() {
     # substitution for tens of seconds. With a file redirect the command
     # returns as soon as `timeout` fires. The two calls stay sequential —
     # concurrent termux-api calls clobber each other's result.
-    local batt_file="$_SYS_CACHE_DIR/.batt" ip_file="$_SYS_CACHE_DIR/.ip"
+    local batt_file="$_SYS_CACHE_DIR/.batt"
     timeout 4 termux-battery-status 2>/dev/null > "$batt_file"
 
     local batt_pct batt_state
@@ -77,15 +77,13 @@ _sys_refresh() {
         /status/     { gsub(/[" ]/,"",$2); print "batt_state=" $2 }
     ' "$batt_file")"
     local batt_status="N/A"
-    [ -n "$batt_pct" ] && batt_status="${batt_pct}% (${batt_state,,})"
-
-    timeout 2 termux-wifi-connectioninfo 2>/dev/null > "$ip_file"
-    local ip
-    ip=$(grep -i '"ip"' "$ip_file" | awk -F'"' '{print $4}' | grep -v '^0')
-    [ -z "$ip" ] && ip="-"
-
-    printf '%s\n%s\n%s\n' "$(date +%s)" "$batt_status" "$ip" > "$_SYS_CACHE"
-    rm -f "$batt_file" "$ip_file"
+    if [ -n "$batt_pct" ]; then
+        batt_status="${batt_pct}% (${batt_state,,})"
+        printf '%s\n%s\n' "$(date +%s)" "$batt_status" > "$_SYS_CACHE"
+    else
+        rm -f "$_SYS_CACHE"
+    fi
+    rm -f "$batt_file"
 }
 
 sys() {
@@ -98,7 +96,7 @@ sys() {
     local uptime_str=$(uptime -p | sed 's/up //')
     local storage=$(df -h /data 2>/dev/null | awk 'NR==2{print $3 " / " $2 " (" $5 " used)"}')
 
-    # 2. Battery + IP — use the cache when it is younger than _SYS_TTL.
+    # 2. Battery — use the cache when it is younger than _SYS_TTL.
     local cache_ok=0
     if [ -f "$_SYS_CACHE" ]; then
         local cache_ts=$(head -n1 "$_SYS_CACHE")
@@ -110,11 +108,18 @@ sys() {
     [ "$cache_ok" = 1 ] || _sys_refresh
 
     local -a cache=()
-    mapfile -t cache < "$_SYS_CACHE"
+    [ -f "$_SYS_CACHE" ] && mapfile -t cache < "$_SYS_CACHE"
     local batt_status="${cache[1]:-N/A}"
-    local ip_addr="${cache[2]:--}"
 
-    # 3. Formatting and Output
+    # 3. Local IP — read live on every run so network changes show immediately.
+    mkdir -p "$_SYS_CACHE_DIR"
+    local ip_file="$_SYS_CACHE_DIR/.ip"
+    timeout 2 termux-wifi-connectioninfo 2>/dev/null > "$ip_file"
+    local ip_addr=$(grep -i '"ip"' "$ip_file" | awk -F'"' '{print $4}' | grep -v '^0')
+    rm -f "$ip_file"
+    [ -z "$ip_addr" ] && ip_addr="-"
+
+    # 4. Formatting and Output
     printfc "$NORD_SNOW_1" "\n%s  %-12s %s" "󰩟" "Local IP"   "$ip_addr"
     printfc "$NORD_SNOW_1" "%s  %-12s %s" ""  "User"       "$cuser"
     printfc "$NORD_SNOW_1" "%s  %-12s %s" "󱑎" "Uptime"     "$uptime_str"
