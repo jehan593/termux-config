@@ -133,6 +133,98 @@ sys() {
     echo ""
 }
 
+_syscheck_row() {
+    local level="$1" label="$2" value="$3" color icon
+    case "$level" in
+        ok)   color="$NORD_GREEN";  icon="✓" ;;
+        warn) color="$NORD_YELLOW"; icon="!"; warn=$((warn + 1)) ;;
+        bad)  color="$NORD_RED";    icon="✗"; bad=$((bad + 1)) ;;
+        *)    color="$NORD_SNOW_1"; icon="·" ;;
+    esac
+    printfc "$color" "  %s  %-14s %s" "$icon" "$label" "$value"
+}
+
+syscheck() {
+    local bad=0 warn=0 pct mnt avail used count
+    local batt_file="$_SYS_CACHE_DIR/.syscheck-batt"
+    local bpct bstate bhealth btemp mt mu st su mpct
+
+    mkdir -p "$_SYS_CACHE_DIR"
+
+    printfc "$NORD_BLUE" "\n>Storage"
+    while read -r pct mnt avail; do
+        used=${pct%\%}
+        if (( used >= 95 )); then
+            _syscheck_row bad "$mnt" "$pct used · $avail free"
+        elif (( used >= 85 )); then
+            _syscheck_row warn "$mnt" "$pct used · $avail free"
+        else
+            _syscheck_row ok "$mnt" "$pct used · $avail free"
+        fi
+    done < <(df -h /data 2>/dev/null | awk 'NR==2 {print $5, "/data", $4}')
+
+    printfc "$NORD_BLUE" "\n>Memory"
+    read -r mt mu < <(free -m | awk '/^Mem:/ {print $2, $3}')
+    read -r st su < <(free -m | awk '/^Swap:/ {print $2, $3}')
+    if (( mt > 0 )); then
+        mpct=$(( mu * 100 / mt ))
+        if (( mpct >= 90 )); then
+            _syscheck_row warn "RAM" "$mpct% used · $mu / $mt MiB"
+        else
+            _syscheck_row ok "RAM" "$mpct% used · $mu / $mt MiB"
+        fi
+    else
+        _syscheck_row warn "RAM" "could not read memory info"
+    fi
+    _syscheck_row info "Swap" "$su / ${st:-0} MiB used"
+
+    printfc "$NORD_BLUE" "\n>Battery"
+    timeout 4 termux-battery-status 2>/dev/null > "$batt_file"
+    if [ -s "$batt_file" ]; then
+        bpct=$(awk -F'[:,]' '/percentage/ {gsub(/ /,"",$2); print $2}' "$batt_file")
+        bstate=$(awk -F'"' '/"status"/ {print tolower($4)}' "$batt_file")
+        bhealth=$(awk -F'"' '/"health"/ {print $4}' "$batt_file")
+        btemp=$(awk -F'[:,]' '/temperature/ {gsub(/ /,"",$2); print $2}' "$batt_file")
+        _syscheck_row ok "Charge" "${bpct}% · $bstate"
+        if [[ "$bhealth" == GOOD ]]; then
+            _syscheck_row ok "Health" "${bhealth,,}"
+        else
+            _syscheck_row warn "Health" "${bhealth:-unknown}"
+        fi
+        if [[ -n "$btemp" ]]; then
+            btemp=${btemp%.*}
+            if (( btemp >= 45 )); then
+                _syscheck_row bad "Temperature" "$btemp°C"
+            elif (( btemp >= 40 )); then
+                _syscheck_row warn "Temperature" "$btemp°C"
+            else
+                _syscheck_row ok "Temperature" "$btemp°C"
+            fi
+        fi
+    else
+        _syscheck_row warn "Battery" "unavailable (is termux-api installed?)"
+    fi
+    rm -f "$batt_file"
+
+    printfc "$NORD_BLUE" "\n>System"
+    count=$(find "$PREFIX/etc" -name '*.dpkg-*' 2>/dev/null | wc -l)
+    if (( count > 0 )); then
+        _syscheck_row warn "Config" "$count old config backup(s) (*.dpkg-old), review or delete"
+    else
+        _syscheck_row ok "Config" "no leftover files"
+    fi
+
+    printfc "$NORD_POLAR_4" "\n──────────────────────────────────────────────"
+    if (( bad == 0 && warn == 0 )); then
+        printfc "$NORD_GREEN" "  ✓  All checks passed"
+    elif (( bad == 0 )); then
+        printfc "$NORD_YELLOW" "  !  %d warning(s)" "$warn"
+    else
+        printfc "$NORD_RED" "  ✗  %d problem(s), %d warning(s)" "$bad" "$warn"
+    fi
+    echo ""
+}
+
 # --- Upgradable Package List (shared by cup and upp) ---
 
 # Echoes one line per upgradable package in apt's format:
