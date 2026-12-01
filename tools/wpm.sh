@@ -167,7 +167,7 @@ add_proxy() {
     mkdir -p "$SERVICE_DIR"
     cat > "$SERVICE_DIR/run" << RUNEOF
 #!/data/data/com.termux/files/usr/bin/sh
-exec wireproxy -c $FINAL_CONFIG 2>&1
+exec wireproxy -s -c "$FINAL_CONFIG" 2>&1
 RUNEOF
     chmod +x "$SERVICE_DIR/run"
 
