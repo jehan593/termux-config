@@ -323,6 +323,7 @@ for entry in "${CLONE_REPOS[@]}"; do
     else
         printfc "$YELLOW" "Cloning %s..." "$repo_name"
         if git clone --depth 1 "$repo_url" "$repo_path"; then
+            git config --global --add safe.directory "$(realpath "$repo_path")"
             printfc "$GREEN" "Cloned %s to %s" "$repo_name" "${repo_path/#$HOME/\~}"
         else
             printfc "$RED" "Failed to clone %s." "$repo_url"
