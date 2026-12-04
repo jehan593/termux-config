@@ -368,8 +368,13 @@ upall() {
 }
 
 upc() {
+    local before after
+    before=$(git -C "$TERMUX_CONFIG_PATH" rev-parse HEAD)
     if git -C "$TERMUX_CONFIG_PATH" pull --rebase --autostash; then
-        printfc "$NORD_YELLOW" "Run 'reload' to apply updated configuration."
+        after=$(git -C "$TERMUX_CONFIG_PATH" rev-parse HEAD)
+        if [ "$before" != "$after" ]; then
+            printfc "$NORD_YELLOW" "Run 'reload' to apply updated configuration."
+        fi
     else
         printfc "$NORD_RED" "Config sync failed."
     fi
