@@ -12,6 +12,7 @@ source "$CONFIG_PATH/helpers/dotfiles-helper.sh"
 source "$CONFIG_PATH/helpers/wpm-helper.sh"
 source "$CONFIG_PATH/helpers/yearwall-helper.sh"
 source "$CONFIG_PATH/helpers/shell-helper.sh"
+source "$CONFIG_PATH/helpers/repo-list.sh"
 
 SERVICE_BASE_DIR="$PREFIX/var/service"
 WPM_CONFIG_DIR="$HOME/.config/termux-config-files/wpm"
@@ -288,6 +289,33 @@ if [ -d "$HOME/.config/nvim" ] && [ -z "$(ls -A "$HOME/.config/nvim")" ]; then
     rmdir "$HOME/.config/nvim"
     printfc "$GREEN" "Removed empty nvim directory."
 fi
+
+# ==============================================================================
+# 7. REMOVE CLONED REPOS
+# ==============================================================================
+
+printfc "$BLUE" "\n>Cloned Repos\n"
+
+for entry in "${CLONE_REPOS[@]}"; do
+    IFS='|' read -r repo_url repo_dest _ <<< "$entry"
+    repo_path="${repo_dest/#\~/$HOME}"
+    repo_name="${repo_url##*/}"
+    repo_name="${repo_name%.git}"
+    repo_path="$repo_path/$repo_name"
+
+    if [ -d "$repo_path" ]; then
+        printfc -n "$YELLOW" "Remove %s (%s)? [y/N]: " "$repo_name" "${repo_path/#$HOME/\~}"
+        read -r confirm
+        if [[ "$confirm" =~ ^[Yy]$ ]]; then
+            rm -rf "$repo_path"
+            printfc "$GREEN" "Removed %s." "$repo_name"
+        else
+            printfc "$YELLOW" "Skipping removal of %s." "$repo_name"
+        fi
+    else
+        printfc "$YELLOW" "%s not found, skipping." "$repo_name"
+    fi
+done
 
 # ==============================================================================
 # DONE

@@ -11,6 +11,7 @@ source "$CONFIG_PATH/helpers/printer.sh"
 source "$CONFIG_PATH/helpers/pkg-list.sh"
 source "$CONFIG_PATH/helpers/dotfiles-helper.sh"
 source "$CONFIG_PATH/helpers/font.sh"
+source "$CONFIG_PATH/helpers/repo-list.sh"
 
 # ==============================================================================
 # START
@@ -299,6 +300,36 @@ case $? in
         exit 1
         ;;
 esac
+
+# ==============================================================================
+# 9. CLONE REPOS
+# ==============================================================================
+
+printfc "$BLUE" "\n>Cloning Repos\n"
+
+for entry in "${CLONE_REPOS[@]}"; do
+    IFS='|' read -r repo_url repo_dest <<< "$entry"
+    repo_path="${repo_dest/#\~/$HOME}"
+    repo_name="${repo_url##*/}"
+    repo_name="${repo_name%.git}"
+    repo_path="$repo_path/$repo_name"
+
+    if [ -d "$repo_path/.git" ]; then
+        printfc "$GREEN" "%s already cloned at %s" "$repo_name" "${repo_path/#$HOME/\~}"
+    elif [ -e "$repo_path" ]; then
+        printfc "$YELLOW" "Destination %s already exists, skipping %s" "${repo_path/#$HOME/\~}" "$repo_name"
+    elif [ ! -d "$HOME/storage/shared" ]; then
+        printfc "$YELLOW" "Shared storage not available, skipping %s." "$repo_name"
+    else
+        printfc "$YELLOW" "Cloning %s..." "$repo_name"
+        if git clone --depth 1 "$repo_url" "$repo_path"; then
+            printfc "$GREEN" "Cloned %s to %s" "$repo_name" "${repo_path/#$HOME/\~}"
+        else
+            printfc "$RED" "Failed to clone %s." "$repo_url"
+            had_error=1
+        fi
+    fi
+done
 
 # ==============================================================================
 # DONE

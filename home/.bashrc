@@ -4,6 +4,7 @@
 source "$TERMUX_CONFIG_PATH/helpers/colors-nord.sh"
 source "$TERMUX_CONFIG_PATH/helpers/printer.sh"
 source "$TERMUX_CONFIG_PATH/helpers/dep-checker.sh"
+source "$TERMUX_CONFIG_PATH/helpers/repo-list.sh"
 
 if ! _test_dependencies "starship" "zoxide" "nvim" "fzf" "fd" "trash-put" "trash-empty" "termux-open-url" "exiftool"; then
     printfc "$NORD_RED" "Missing dependencies: %s" "${_MISSING_DEPS[*]}"
@@ -268,13 +269,23 @@ cup() {
     # result files below.
     local check_dir="$_SYS_CACHE_DIR/cup.$$"
     mkdir -p "$check_dir"
-    local font_rc_file="$check_dir/font-rc" git_file="$check_dir/git" done_file="$check_dir/done"
+    local font_rc_file="$check_dir/font-rc" git_file="$check_dir/git" repos_file="$check_dir/repos" done_file="$check_dir/done"
+    local entry repo_url repo_dest repo_path repo_name
     (
         {
             _font_check > /dev/null 2>&1
             echo $? > "$font_rc_file"
             git -C "$TERMUX_CONFIG_PATH" fetch --quiet 2>/dev/null
             git -C "$TERMUX_CONFIG_PATH" rev-list --count 'HEAD..@{u}' 2>/dev/null > "$git_file"
+            : > "$repos_file"
+            for entry in "${CLONE_REPOS[@]}"; do
+                IFS='|' read -r repo_url repo_dest <<< "$entry"
+                repo_path="${repo_dest/#\~/$HOME}"
+                repo_name="${repo_url##*/}"
+                repo_name="${repo_name%.git}"
+                [ -d "$repo_path/$repo_name/.git" ] || continue
+                _git_behind_status "$repo_path/$repo_name" "$repo_name" >> "$repos_file"
+            done
             echo done > "$done_file"
         } &
     ) > /dev/null 2>&1
@@ -309,6 +320,18 @@ cup() {
         *)    printfc "$NORD_YELLOW" "%s new commit(s). Run 'upc'." "$behind" ;;
     esac
 
+    if [ -s "$repos_file" ]; then
+        printfc "$NORD_BLUE" "\n>Cloned Repos"
+        local label val
+        while IFS='|' read -r label val; do
+            case "$val" in
+                0)        printfc "$NORD_GREEN" "%s: up to date." "$label" ;;
+                ''|*[!0-9]*) printfc "$NORD_YELLOW" "%s: could not check (%s)." "$label" "$val" ;;
+                *)        printfc "$NORD_YELLOW" "%s: %s commit(s) behind. Run 'uprep'." "$label" "$val" ;;
+            esac
+        done < "$repos_file"
+    fi
+
     rm -rf "$check_dir"
     echo ""
 }
@@ -338,6 +361,8 @@ upall() {
     printfc "$NORD_BLUE" "\n>Upgrading Packages"
     upp
     upfont
+    printfc "$NORD_BLUE" "\n>Syncing Repos"
+    uprep
     printfc "$NORD_BLUE" "\n>Syncing Config"
     upc
 }
@@ -347,6 +372,56 @@ upc() {
         printfc "$NORD_YELLOW" "Run 'reload' to apply updated configuration."
     else
         printfc "$NORD_RED" "Config sync failed."
+    fi
+    echo ""
+}
+
+_git_behind_status() {
+    local repo_path="$1" label="$2" behind
+    if ! git -C "$repo_path" fetch --quiet &>/dev/null; then
+        printf '%s|fetchfail\n' "$label"
+        return 0
+    fi
+    if ! behind=$(git -C "$repo_path" rev-list --count 'HEAD..@{u}' 2>/dev/null); then
+        printf '%s|noupstream\n' "$label"
+        return 0
+    fi
+    printf '%s|%s\n' "$label" "$behind"
+}
+
+uprep() {
+    printfc "$NORD_BLUE" "\n>Repo Sync"
+    local entry repo_url repo_dest repo_path repo_name status label behind
+    local found=false updated=0
+    for entry in "${CLONE_REPOS[@]}"; do
+        IFS='|' read -r repo_url repo_dest <<< "$entry"
+        repo_path="${repo_dest/#\~/$HOME}"
+        repo_name="${repo_url##*/}"
+        repo_name="${repo_name%.git}"
+        repo_path="$repo_path/$repo_name"
+        [ -d "$repo_path/.git" ] || continue
+        found=true
+        status=$(_git_behind_status "$repo_path" "$repo_name")
+        IFS='|' read -r label behind <<< "$status"
+        if [[ "$behind" =~ ^[0-9]+$ ]]; then
+            (( behind == 0 )) && continue
+            printfc "$NORD_YELLOW" "Pulling %s..." "$repo_name"
+            if git -C "$repo_path" pull --rebase --autostash; then
+                printfc "$NORD_GREEN" "Updated %s" "$repo_name"
+                ((updated++))
+            else
+                printfc "$NORD_RED" "Failed to update %s." "$repo_name"
+            fi
+        else
+            printfc "$NORD_RED" "Could not check %s (%s)." "$repo_name" "$behind"
+        fi
+    done
+    if [[ "$found" == false ]]; then
+        printfc "$NORD_YELLOW" "No cloned repos found — run setup.sh to clone them."
+    elif (( updated == 0 )); then
+        printfc "$NORD_GREEN" "All repos up to date"
+    else
+        printfc "$NORD_YELLOW" "%d repo(s) updated" "$updated"
     fi
     echo ""
 }
