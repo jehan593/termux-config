@@ -7,5 +7,5 @@
 # Add/remove lines here and both setup.sh and reset.sh pick them up.
 # ==============================================================================
 CLONE_REPOS=(
-    "https://github.com/jehan593/chrome-newtab-dashboard|~/storage/shared/browser_extensions"
+    "https://github.com/jehan593/chrome-newtab-dashboard|~/storage/shared/browser-extensions"
 )

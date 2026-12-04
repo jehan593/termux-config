@@ -377,9 +377,9 @@ upc() {
 }
 
 _git_behind_status() {
-    local repo_path="$1" label="$2" behind
-    if ! git -C "$repo_path" fetch --quiet &>/dev/null; then
-        printf '%s|fetchfail\n' "$label"
+    local repo_path="$1" label="$2" behind err
+    if ! err=$(git -C "$repo_path" fetch --quiet 2>&1); then
+        printf '%s|fetchfail: %s\n' "$label" "$(printf '%s' "$err" | tail -n1)"
         return 0
     fi
     if ! behind=$(git -C "$repo_path" rev-list --count 'HEAD..@{u}' 2>/dev/null); then
