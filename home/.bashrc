@@ -361,7 +361,6 @@ upall() {
     printfc "$NORD_BLUE" "\n>Upgrading Packages"
     upp
     upfont
-    printfc "$NORD_BLUE" "\n>Syncing Repos"
     uprep
     printfc "$NORD_BLUE" "\n>Syncing Config"
     upc
