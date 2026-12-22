@@ -8,4 +8,5 @@
 # ==============================================================================
 CLONE_REPOS=(
     "https://github.com/jehan593/chrome-newtab-dashboard|~/storage/shared/browser-extensions"
+    "https://github.com/jehan593/owndroid-policy-files|~/storage/shared/github"
 )
