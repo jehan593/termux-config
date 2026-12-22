@@ -222,9 +222,13 @@ remove_proxy() {
         local base_name="${s_name%-wpm}"
         local conf_file="$CONFIG_DIR/${base_name}.conf"
 
-        [ -f "$conf_file" ] && printfc "$NORD_GREEN" "Backup: ~/wpm-backups/%s.conf" "$base_name"
+        local had_config=0
+        [ -f "$conf_file" ] && had_config=1
         if _remove_wpm_tunnel "$s_name" "$CONFIG_DIR" "$SERVICE_BASE_DIR"; then
+            [ "$had_config" = 1 ] && printfc "$NORD_GREEN" "Backup: ~/wpm-backups/%s.conf" "$base_name"
             printfc "$NORD_GREEN" "Removed: %s" "$s_name"
+        elif [ "$?" -eq 2 ]; then
+            printfc "$NORD_YELLOW" "Backup failed, kept tunnel: %s" "$s_name"
         else
             printfc "$NORD_YELLOW" "Removed files for %s, but sv-disable reported failure." "$s_name"
         fi

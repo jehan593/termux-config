@@ -111,9 +111,9 @@ fi
 
 printfc "$BLUE" "\n>Linking Configuration Files"
 
-_link_dotfiles "$CONFIG_PATH"
-for rel in "${_DOT_DISCARDED[@]}"; do
-    printfc "$YELLOW" "Backup already exists, discarding current file: %s" "$rel"
+_link_dotfiles "$CONFIG_PATH" || exit 1
+for rel in "${_DOT_CONFLICTS[@]}"; do
+    printfc "$YELLOW" "Skipped, keeping both existing file and backup: %s" "$rel"
 done
 for rel in "${_DOT_BACKED_UP[@]}"; do
     printfc "$YELLOW" "Backed up existing file: %s -> %s.bak" "$rel" "$rel"

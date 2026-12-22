@@ -33,3 +33,14 @@ Removes configuration links and tools, restores available backups, and lets you 
 ```bash
 bash reset.sh
 ```
+## Backups on repeated runs
+
+Setup keeps one original per dotfile at `<path>.bak` and leaves correct links alone.
+If both a replacement and a backup exist, setup skips the path and reports it.
+Reset restores the backup only when removing a link pointing to this checkout.
+Existing extra backups are left for manual review.
+
+Removing a WPM tunnel replaces `~/wpm-backups/<name>.conf` with the latest config.
+If the backup fails, the tunnel stays in place.
+
+Run `bash tests/backups.sh` to check these behaviors in a temporary home directory.

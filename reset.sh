@@ -35,7 +35,7 @@ read -r confirm
 
 printfc "$BLUE" "\n>Removing Symlinks"
 
-_unlink_dotfiles "$CONFIG_PATH"
+_unlink_dotfiles "$CONFIG_PATH" || exit 1
 for link in "${_DOT_REMOVED[@]}"; do
     printfc "$GREEN" "Removed: %s" "$link"
 done
@@ -131,9 +131,14 @@ else
             s_name=$(basename "$s")
             conf_file="$WPM_CONFIG_DIR/${s_name%-wpm}.conf"
 
-            [ -f "$conf_file" ] && printfc "$GREEN" "Backup: ~/wpm-backups/%s" "$(basename "$conf_file")"
+            had_config=0
+            [ -f "$conf_file" ] && had_config=1
             if _remove_wpm_tunnel "$s_name" "$WPM_CONFIG_DIR" "$SERVICE_BASE_DIR"; then
+                [ "$had_config" = 1 ] && printfc "$GREEN" "Backup: ~/wpm-backups/%s" "$(basename "$conf_file")"
                 printfc "$GREEN" "Removed: %s" "$s_name"
+            elif [ "$?" -eq 2 ]; then
+                printfc "$YELLOW" "Backup failed, kept tunnel: %s" "$s_name"
+                kept_wpm=1
             else
                 printfc "$YELLOW" "Removed files for %s, but sv-disable reported failure." "$s_name"
             fi
