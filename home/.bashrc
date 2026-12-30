@@ -28,89 +28,133 @@ _SYS_TTL=60
 
 # --- Shell Prompt ---
 
-# Key the full init by binary identity and change time. Other sessions only
-# see complete cache files, even during an upgrade.
-_init_starship_cached() {
-    local bin stamp cache="$_SYS_CACHE_DIR/starship.bash" header init tmp
-    bin=$(type -P starship) || return 1
+# Cache the generated shell code, never the rendered prompt. Publish each
+# file in one rename so another login cannot source a partial script.
+_init_cached() {
+    local tool=$1 bin stamp cache="$_SYS_CACHE_DIR/$1.bash" header init tmp
+    shift
+    bin=$(type -P "$tool") || return 1
     stamp=$(stat -Lc '%d:%i:%Z:%s' "$bin") || return 1
+    if [[ $tool == zoxide ]]; then
+        # These options change the generated cd and pwd functions.
+        printf -v stamp '%s %q %q' "$stamp" "${_ZO_ECHO:-0}" "${_ZO_RESOLVE_SYMLINKS:-0}"
+    fi
     if [[ -s $cache && -O $cache && ! -L $cache ]] &&
        IFS= read -r header < "$cache" && [[ $header == "# $stamp" ]]; then
         source "$cache" && return 0
     fi
-    init=$("$bin" init bash --print-full-init) && [[ -n $init ]] || return 1
+    init=$("$bin" init bash "$@") && [[ -n $init ]] || return 1
     if mkdir -p "$_SYS_CACHE_DIR" && tmp=$(mktemp "$cache.XXXXXXXX"); then
         printf '# %s\n%s\n' "$stamp" "$init" > "$tmp" && mv -fT "$tmp" "$cache" || rm -f "$tmp"
     fi
     eval "$init"
 }
-_init_starship_cached || PS1='\u@\h:\w\$ '
-if command -v zoxide >/dev/null; then eval "$(zoxide init bash)"; fi
+
+_init_prompt() {
+    _init_cached starship --print-full-init || PS1='\u@\h:\w\$ '
+    _init_cached zoxide || :
+}
+if [[ $- == *i* ]]; then _init_prompt; fi
 
 # --- System Functions ---
 
-# Cache only the battery. Query the live IP separately because concurrent
-# Termux:API calls interfere with each other.
-_sys_refresh() {
-    mkdir -p "$_SYS_CACHE_DIR"
-    # File redirects, NOT pipes: `timeout` kills the CLI after N seconds, but
-    # a lingering termux-am child can hold a pipe open and stall command
-    # substitution for tens of seconds. With a file redirect the command
-    # returns as soon as `timeout` fires. The two calls stay sequential —
-    # concurrent termux-api calls clobber each other's result.
-    local batt_file="$_SYS_CACHE_DIR/.batt.$BASHPID"
-    timeout 4 termux-battery-status 2>/dev/null > "$batt_file"
+# Keep Termux:API requests sequential, even across concurrent shells. Write
+# to a file so a lingering termux-am child cannot hold a capture pipe open.
+_sys_api() {
+    local dest=$1
+    shift
+    flock -w 5 9 && timeout "$@" 9>&- > "$dest"
+} 9>"$_SYS_CACHE_DIR/api.lock" 2>/dev/null
 
-    local batt_pct batt_state
-    read -r batt_pct batt_state < <(awk -F'[:,]' '
-        /"percentage"/ { gsub(/ /,"",$2); pct=$2 }
-        /"status"/     { gsub(/[" ]/,"",$2); state=$2 }
-        END { if (pct ~ /^[0-9]+$/) print pct, state }
-    ' "$batt_file")
-    local batt_status="N/A"
-    if [ -n "$batt_pct" ]; then
-        batt_status="${batt_pct}% (${batt_state,,})"
-        printf '%s\n%s\n' "$(date +%s)" "$batt_status" > "$_SYS_CACHE"
-    else
-        rm -f "$_SYS_CACHE"
+_sys_battery_fresh() {
+    [[ ${1-} =~ ^[0-9]{1,10}$ ]] &&
+        (( 10#$1 <= EPOCHSECONDS && EPOCHSECONDS - 10#$1 < _SYS_TTL ))
+}
+
+_sys_refresh() (
+    # A second shell can reuse the first refresh once the lock is released.
+    flock -w 5 9 || return 1
+    local -a saved=()
+    [[ -f $_SYS_CACHE ]] && mapfile -t saved < "$_SYS_CACHE"
+    if [[ -n ${saved[1]-} ]] && _sys_battery_fresh "${saved[0]-}"; then return 0; fi
+
+    local tmp pct state json
+    tmp=$(mktemp "$_SYS_CACHE_DIR/.batt.XXXXXXXX") || return 1
+    trap 'rm -f "$tmp"' EXIT
+    timeout 4 termux-battery-status 9>&- > "$tmp" || return 1
+    json=$(<"$tmp")
+    [[ $json =~ \"percentage\"[[:space:]]*:[[:space:]]*([0-9]{1,3})[[:space:]]*[,}] ]] || return 1
+    pct=${BASH_REMATCH[1]}
+    (( 10#$pct <= 100 )) || return 1
+    [[ $json =~ \"status\"[[:space:]]*:[[:space:]]*\"([a-zA-Z_[:space:]]+)\" ]] || return 1
+    state=${BASH_REMATCH[1],,}
+    printf '%s\n%s%% (%s)\n' "$EPOCHSECONDS" "$pct" "$state" > "$tmp" &&
+        mv -fT "$tmp" "$_SYS_CACHE"
+) 9>"$_SYS_CACHE_DIR/api.lock" 2>/dev/null
+
+_sys_battery() {
+    local -a cache=()
+    [[ -f $_SYS_CACHE ]] && mapfile -t cache < "$_SYS_CACHE"
+    if [[ -z ${cache[1]-} ]] || ! _sys_battery_fresh "${cache[0]-}"; then
+        # Finish before drawing the prompt. Never present an expired reading
+        # as current when Termux:API fails.
+        cache=()
+        if _sys_refresh && [[ -f $_SYS_CACHE ]]; then
+            mapfile -t cache < "$_SYS_CACHE"
+        fi
     fi
-    rm -f "$batt_file"
+    printf '%s' "${cache[1]:-N/A}"
+}
+
+_sys_ip() {
+    local field addr rest wifi=0 file json
+    # Read the full list. On Android, querying wlan0 alone can return no
+    # address. Never substitute an address from a VPN or cellular interface.
+    if command -v ifconfig >/dev/null; then
+        while read -r field addr rest; do
+            case $field in
+                wlan0:) wifi=1 ;;
+                *:) wifi=0 ;;
+                inet)
+                    if (( wifi )) && [[ $addr =~ ^[1-9][0-9]{0,2}(\.[0-9]{1,3}){3}$ ]]; then
+                        printf '%s' "$addr"
+                        return
+                    fi ;;
+            esac
+        done < <(ifconfig 2>/dev/null)
+    fi
+    file="$_SYS_CACHE_DIR/.ip.$BASHPID"
+    if _sys_api "$file" 2 termux-wifi-connectioninfo; then
+        json=$(<"$file")
+        if [[ $json =~ \"ip\"[[:space:]]*:[[:space:]]*\"([1-9][0-9]{0,2}(\.[0-9]{1,3}){3})\" ]]; then
+            printf '%s' "${BASH_REMATCH[1]}"
+        fi
+    fi
+    rm -f "$file"
 }
 
 sys() {
-    # 1. Data Gathering — cheap local calls only. The package count greps
-    #    dpkg's status file directly instead of spawning the dpkg binary.
-    local pkg_count=$(grep -c '^Package:' "$PREFIX/var/lib/dpkg/status" 2>/dev/null)
-    local ker=$(uname -r | cut -d'-' -f1)
-    local cuser=$(whoami)
-    local mem=$(free -h | awk '/^Mem:/ {print $3 " / " $2}')
-    local uptime_str=$(uptime -p | sed 's/up //')
-    local storage=$(df -h /data 2>/dev/null | awk 'NR==2{print $3 " / " $2 " (" $5 " used)"}')
+    local pkg_count ker cuser mem=- uptime_str storage=- total used pct ip_addr batt_status
+    [[ -d $_SYS_CACHE_DIR ]] || mkdir -p "$_SYS_CACHE_DIR"
+    pkg_count=$(grep -c '^Package:' "$PREFIX/var/lib/dpkg/status" 2>/dev/null)
+    ker=$(uname -r)
+    ker=${ker%%-*}
+    cuser=${USER:-$(whoami)}
+    uptime_str=$(uptime -p)
+    uptime_str=${uptime_str#up }
+    {
+        read -r _
+        read -r _ total used _ && mem="$used / $total"
+    } < <(free -h)
+    {
+        read -r _
+        read -r _ total used _ pct _ && storage="$used / $total ($pct used)"
+    } < <(df -Ph /data 2>/dev/null)
 
-    # 2. Battery — use the cache when it is younger than _SYS_TTL.
-    local cache_ok=0
-    if [ -f "$_SYS_CACHE" ]; then
-        local cache_ts=$(head -n1 "$_SYS_CACHE")
-        case "$cache_ts" in
-            ''|*[!0-9]*) ;;
-            *) (( $(date +%s) - cache_ts < _SYS_TTL )) && cache_ok=1 ;;
-        esac
-    fi
-    [ "$cache_ok" = 1 ] || _sys_refresh
+    ip_addr=$(_sys_ip)
+    ip_addr=${ip_addr:--}
+    batt_status=$(_sys_battery)
 
-    local -a cache=()
-    [ -f "$_SYS_CACHE" ] && mapfile -t cache < "$_SYS_CACHE"
-    local batt_status="${cache[1]:-N/A}"
-
-    # 3. Local IP — read live on every run so network changes show immediately.
-    mkdir -p "$_SYS_CACHE_DIR"
-    local ip_file="$_SYS_CACHE_DIR/.ip.$BASHPID"
-    timeout 2 termux-wifi-connectioninfo 2>/dev/null > "$ip_file"
-    local ip_addr=$(grep -i '"ip"' "$ip_file" | awk -F'"' '{print $4}' | grep -v '^0')
-    rm -f "$ip_file"
-    [ -z "$ip_addr" ] && ip_addr="-"
-
-    # 4. Formatting and Output
     printfc "$NORD_SNOW_1" "\n%s  %-12s %s" "󰩟" "Local IP"   "$ip_addr"
     printfc "$NORD_SNOW_1" "%s  %-12s %s" ""  "User"       "$cuser"
     printfc "$NORD_SNOW_1" "%s  %-12s %s" "󱑎" "Uptime"     "$uptime_str"
@@ -137,7 +181,7 @@ _syscheck_row() {
 
 syscheck() {
     local bad=0 warn=0 pct mnt avail used count
-    local batt_file="$_SYS_CACHE_DIR/.syscheck-batt"
+    local batt_file="$_SYS_CACHE_DIR/.syscheck-batt.$BASHPID"
     local bpct bstate bhealth btemp mt mu st su mpct
 
     mkdir -p "$_SYS_CACHE_DIR"
@@ -170,8 +214,7 @@ syscheck() {
     _syscheck_row info "Swap" "$su / ${st:-0} MiB used"
 
     printfc "$NORD_BLUE" "\n>Battery"
-    timeout 4 termux-battery-status 2>/dev/null > "$batt_file"
-    if [ -s "$batt_file" ]; then
+    if _sys_api "$batt_file" 4 termux-battery-status && [[ -s $batt_file ]]; then
         bpct=$(awk -F'[:,]' '/percentage/ {gsub(/ /,"",$2); print $2}' "$batt_file")
         bstate=$(awk -F'"' '/"status"/ {print tolower($4)}' "$batt_file")
         bhealth=$(awk -F'"' '/"health"/ {print $4}' "$batt_file")

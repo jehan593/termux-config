@@ -39,8 +39,11 @@ All colored output goes through `printfc` (`helpers/printer.sh`): `printfc "$COL
 
 ### `.bashrc` (`home/.bashrc`)
 
-Sourced live via symlink. Keep optional tools local to the commands that use them. Cache Starship's full initialization
-by binary identity. `sys` shows a live IP and caches successful battery reads
-for 60 seconds. Keep the two Termux:API calls sequential. The update commands
+Sourced live via symlink. Initialize Starship and zoxide only in interactive
+shells and cache their scripts by binary identity. Keep Starship's timing hooks.
+Keep optional tools local to the commands that use them. `sys` reads the
+live Wi-Fi IP and refreshes battery data synchronously after 60 seconds.
+Serialize banner and syscheck Termux:API calls with `api.lock` and
+keep file redirects to bound timeout waits. The update commands
 live in `helpers/updates.sh`. Keep independent checks concurrent, refresh the
 package list only once per upgrade and preserve failures in the exit status.

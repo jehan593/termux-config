@@ -39,6 +39,14 @@ retains it and the service boot script.
 
 ## Daily use
 
+- New shells and `clear` show the current Wi-Fi IP from `wlan0`, with a
+  Termux:API fallback. The banner reuses battery readings for 60 seconds.
+  Once a reading expires, the banner waits for a new one and shows `N/A`
+  if the request fails. Use `sys` to redraw the banner in an existing
+  session or `syscheck` to request a live battery reading.
+- Bash caches Starship and zoxide initialization under
+  `~/.cache/termux-config/`. To rebuild, remove `starship.bash` and
+  `zoxide.bash` from that directory and open a new shell.
 - `cup` checks packages, the Martian Mono font and Git repositories concurrently.
 - `upp` upgrades packages after a successful refresh. `upfont`, `uprep` and
   `upc` update the font, shared clones and this checkout respectively.

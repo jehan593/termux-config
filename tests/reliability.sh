@@ -144,18 +144,37 @@ echo 'Update checks passed'
     fails inst 2>/dev/null
 )
 (
-    # A warm cache needs only stat. Replacing the binary must invalidate it.
+    # Noninteractive sourcing keeps helpers available without running either
+    # prompt tool. Keep Starship's timing hooks on both cold and warm starts.
     export PATH="$PREFIX/bin:$PATH"
-    printf '#!%s\necho call >> "$HOME/calls"\necho "export INIT_WORKED=yes"\n' "$BASH" > "$PREFIX/bin/starship"
-    chmod +x "$PREFIX/bin/starship"
-    source <(sed -n '/^_init_starship_cached() {/,/^}/p' home/.bashrc)
-    _SYS_CACHE_DIR="$tmp/cache"
-    _init_starship_cached
-    unset INIT_WORKED
-    _init_starship_cached
-    [[ $INIT_WORKED == yes && $(wc -l < "$HOME/calls") == 1 ]]
+    for tool in starship zoxide; do
+        printf '#!%s\n' "$BASH" > "$PREFIX/bin/$tool"
+        cat >> "$PREFIX/bin/$tool" <<'MOCK'
+echo "${0##*/}" >> "$HOME/calls"
+case $* in
+    'init bash --print-full-init') echo 'PS0=starship_preexec_ps0; STARSHIP_START_TIME=123; star_loaded=yes' ;;
+    'init bash') echo 'zo_loaded=yes' ;;
+    *) exit 1 ;;
+esac
+MOCK
+        chmod +x "$PREFIX/bin/$tool"
+    done
+    source home/.bashrc
+    [[ ! -e $HOME/calls ]]
+    _init_prompt
+    [[ $PS0 == starship_preexec_ps0 && $STARSHIP_START_TIME == 123 ]]
+    unset star_loaded zo_loaded PS0 STARSHIP_START_TIME
+    _init_prompt
+    [[ $star_loaded == yes && $zo_loaded == yes && $(wc -l < "$HOME/calls") == 2 ]]
+    [[ $PS0 == starship_preexec_ps0 && $STARSHIP_START_TIME == 123 ]]
     echo '# changed' >> "$PREFIX/bin/starship"
-    _init_starship_cached
-    [[ $(wc -l < "$HOME/calls") == 2 ]]
+    _init_prompt
+    [[ $(wc -l < "$HOME/calls") == 3 ]]
+    echo '# changed' >> "$PREFIX/bin/zoxide"
+    _init_prompt
+    [[ $(wc -l < "$HOME/calls") == 4 ]]
+    export _ZO_ECHO=1
+    _init_prompt
+    [[ $(wc -l < "$HOME/calls") == 5 ]]
 )
 echo 'Shell startup checks passed'
