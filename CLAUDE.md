@@ -4,18 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A personal Termux (Android terminal emulator) dotfiles/config repo. Pure bash, no build system, no package manager, no test suite. Everything runs on-device inside Termux (`$PREFIX` = `/data/data/com.termux/files/usr`), not on a normal Linux host — many commands here (`termux-wallpaper`, `termux-setup-storage`, `sv`/`sv-enable` from `termux-services`, `am broadcast`, `cmd package`) only exist in that environment and cannot be run or tested from a regular shell.
+A personal Termux (Android terminal emulator) dotfiles/config repo. Pure bash, no build system, no project package manager. Everything runs on-device inside Termux (`$PREFIX` = `/data/data/com.termux/files/usr`), not on a normal Linux host — many commands here (`termux-wallpaper`, `termux-setup-storage`, `sv`/`sv-enable` from `termux-services`, `am broadcast`, `cmd package`) only exist in that environment and cannot be run or tested from a regular shell.
 
 ## Commands
 
-There is no build/lint/test tooling. The only "commands" are the scripts themselves:
-
-```bash
-bash setup.sh   # installs packages, symlinks dotfiles, enables services, sets wallpaper/font
-bash reset.sh   # reverses setup.sh (interactive per-feature teardown)
-```
-
-Since there's no automated test suite, verify changes to shell scripts with `bash -n <script>` (syntax check) and manual reasoning; there's no CI in this repo to lean on.
+See [AGENTS.md](AGENTS.md) for twin projects and review priorities.
+Run `bash -n` for each changed script and run the offline checks listed in
+[README.md](README.md). Setup and reset affect the live device.
 
 ## Architecture
 
@@ -31,7 +26,7 @@ All colored output goes through `printfc` (`helpers/printer.sh`): `printfc "$COL
 
 **Config path propagation:** `setup.sh` writes `TERMUX_CONFIG_PATH` into `$PREFIX/etc/profile.d/termux_config.sh` so it's available system-wide (every new shell, and scripts invoked outside an interactive shell like boot scripts and `sv` services). Every `tools/*.sh` script sources its helpers via `$TERMUX_CONFIG_PATH/helpers/...`, not a relative path — so they only work correctly after `setup.sh` has run once.
 
-**Dotfile linking (`setup.sh` step 2):** Setup and reset share `_dotfile_sources` in `helpers/dotfiles-helper.sh`. Keep their backup and restore behavior in sync with the README and `tests/backups.sh`.
+**Dotfile linking (`setup.sh` step 2):** Setup and reset share `_dotfile_sources` in `helpers/dotfiles-helper.sh`. Keep backup and restore behavior in sync with README.md and tests/backups.sh. The setup-state helper handles Git settings, the SSH diversion, generated files and exit status.
 
 **reset.sh mirrors setup.sh's side effects in reverse**, feature by feature (symlinks → boot scripts/binaries → env var → wpm tunnels → yearwall → font cache → trash → services → nvim). Several teardown steps are interactive opt-outs (wpm tunnels, yearwall, trash, SSH); if the user opts out, `reset.sh` sets a `kept_*` flag so the final "packages you can manually uninstall" summary and the shared boot-services script (`~/.termux/boot/10-services.sh`) aren't removed out from under a still-active feature. When adding a new feature with its own teardown, follow this pattern — add a `kept_<feature>` flag and account for it in the boot-script-cleanup and final-summary sections.
 
@@ -44,4 +39,8 @@ All colored output goes through `printfc` (`helpers/printer.sh`): `printfc "$COL
 
 ### `.bashrc` (`home/.bashrc`)
 
-Sourced live via symlink (not copied), so edits here take effect on `reload` without re-running `setup.sh`. Guards on `_test_dependencies` for `starship`, `zoxide`, `nvim`, `fzf`, `fd`, `trash-put`/`trash-empty`, `termux-open-url`, `exiftool` at the top — if any are missing, it falls back to a bare prompt and skips the rest of the file rather than erroring partway through. Defines the interactive shell functions (`sys`, `syscheck`, `cup`/`upp`/`upall`/`upc`, `inst`/`uinst`, `cleanup`, `cleanimg`, `ff`, `_fhist` bound to Ctrl-H, `wa`, `sz`, `trash`) and aliases used day-to-day; `sys` runs once at shell init and is re-run on every `clear`. Perf-sensitive behaviors to preserve when editing: `sys` caches the two slow Termux:API calls (battery, WiFi/IP) for 60s in `~/.cache/termux-config/sys` — they run sequentially, since concurrent termux-api calls clobber each other's result; `starship init` output is cached in that same dir keyed by starship version; `cup` runs its font and git checks in the background (with job-control notifications silenced via `set +m`) while `pkg update` runs; `upp` refreshes the index itself (`pkg update`) then calls `apt full-upgrade` directly, since `pkg upgrade` would run `apt update` a second time internally.
+Sourced live via symlink. Keep optional tools local to the commands that use them. Cache Starship's full initialization
+by binary identity. `sys` shows a live IP and caches successful battery reads
+for 60 seconds. Keep the two Termux:API calls sequential. The update commands
+live in `helpers/updates.sh`. Keep independent checks concurrent, refresh the
+package list only once per upgrade and preserve failures in the exit status.

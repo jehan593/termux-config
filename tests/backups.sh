@@ -28,17 +28,46 @@ ln -sf unrelated "$HOME/.rc"
 _unlink_dotfiles "$repo"
 [[ $(readlink "$HOME/.rc") == unrelated ]]
 
-sv-disable() { return 0; }
+rm "$HOME/.rc" "$HOME/.rc.bak"
+echo original > "$HOME/.rc"
+ln() { return 1; }
+if _link_dotfiles "$repo"; then exit 1; fi
+unset -f ln
+[[ $(cat "$HOME/.rc") == original && ! -e $HOME/.rc.bak ]]
+
+sv-disable() { touch "$HOME/$1/down"; }
+sv() { echo "down: $2: 1s"; }
+mkdir "$HOME/wpm-backups"
+echo legacy > "$HOME/wpm-backups/test.conf"
 for version in first latest; do
     mkdir "$HOME/test-wpm"
+    _wpm_runner "$HOME/test.conf" > "$HOME/test-wpm/run"
     echo "$version" > "$HOME/test.conf"
     _remove_wpm_tunnel test-wpm "$HOME" "$HOME"
+    [[ $(<"$_WPM_BACKUP") == "$version" && $(stat -c %a "$_WPM_BACKUP") == 600 ]]
+    [[ ! -e $HOME/test-wpm && ! -e $HOME/test.conf ]]
 done
-[[ $(cat "$HOME/wpm-backups/test.conf") == latest ]]
-[[ $(find "$HOME/wpm-backups" -mindepth 1 | wc -l) == 1 ]]
+[[ $(<"$HOME/wpm-backups/test.conf") == legacy ]]
+[[ $(find "$HOME/wpm-backups" -name test.conf | wc -l) == 3 ]]
 mkdir "$HOME/test-wpm"
 echo pending > "$HOME/test.conf"
+echo unmanaged > "$HOME/test-wpm/run"
+if _remove_wpm_tunnel test-wpm "$HOME" "$HOME"; then exit 1; fi
+_wpm_runner "$HOME/test.conf" > "$HOME/test-wpm/run"
 cp() { return 1; }
 if _remove_wpm_tunnel test-wpm "$HOME" "$HOME"; then exit 1; else [[ $? == 2 ]]; fi
-[[ -d "$HOME/test-wpm" && $(cat "$HOME/test.conf") == pending ]]
-[[ $(cat "$HOME/wpm-backups/test.conf") == latest ]]
+unset -f cp
+cmp() { [[ $2 == "$HOME/test-wpm/run" || $3 == "$HOME/test-wpm/run" ]]; }
+if _remove_wpm_tunnel test-wpm "$HOME" "$HOME"; then exit 1; else [[ $? == 2 ]]; fi
+unset -f cmp
+sv-disable() { return 1; }
+if _remove_wpm_tunnel test-wpm "$HOME" "$HOME"; then exit 1; fi
+[[ -d $HOME/test-wpm && $(<"$HOME/test.conf") == pending ]]
+sv-disable() { touch "$HOME/$1/down"; }
+sv() { echo "run: $2: 2s"; }
+if _remove_wpm_tunnel test-wpm "$HOME" "$HOME"; then exit 1; fi
+sv() { echo "down: $2: 1s"; }
+sv-disable() { echo changed > "$HOME/test.conf"; }
+if _remove_wpm_tunnel test-wpm "$HOME" "$HOME"; then exit 1; fi
+[[ -d $HOME/test-wpm && $(<"$HOME/test.conf") == changed && $(<"$_WPM_BACKUP") == pending ]]
+echo 'Backup checks passed'

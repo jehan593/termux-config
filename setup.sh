@@ -6,10 +6,16 @@
 
 CONFIG_PATH="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
+[[ -n $PREFIX && -n $HOME && -d $CONFIG_PATH/home && -d $CONFIG_PATH/tools ]] || {
+    echo "Run from a complete checkout in Termux." >&2
+    exit 1
+}
+export TERMUX_CONFIG_PATH="$CONFIG_PATH"
+export SVDIR="$PREFIX/var/service"
+source "$CONFIG_PATH/helpers/setup-state.sh"
 source "$CONFIG_PATH/helpers/colors-standard.sh"
 source "$CONFIG_PATH/helpers/printer.sh"
 source "$CONFIG_PATH/helpers/pkg-list.sh"
-source "$CONFIG_PATH/helpers/dotfiles-helper.sh"
 source "$CONFIG_PATH/helpers/font.sh"
 source "$CONFIG_PATH/helpers/repo-list.sh"
 
@@ -20,8 +26,6 @@ source "$CONFIG_PATH/helpers/repo-list.sh"
 printfc "$CYAN" "\n┌────────────────────┐"
 printfc "$CYAN" "│  Termux Installer  │"
 printfc "$CYAN" "└────────────────────┘"
-
-had_error=0
 
 # ==============================================================================
 # 0. PREREQUISITES CHECK
@@ -62,7 +66,7 @@ fi
 if [ -d ~/storage ]; then
     printfc "$GREEN" "Storage configured."
 else
-    printfc "$YELLOW" "Storage access not granted - continuing anyway."
+    _fail "Storage access not granted."
 fi
 
 # ==============================================================================
@@ -71,9 +75,8 @@ fi
 
 printfc "$BLUE" "\n>Installing Dependencies"
 
-pkg update -y -o Dpkg::Use-Pty=0 || {
-    printfc "$YELLOW" "Could not refresh the package list. Try running setup again."
-    had_error=1
+pkg update -y -o Dpkg::Use-Pty=0 -o APT::Update::Error-Mode=any || {
+    _fail "Could not refresh the package list. Try running setup again."
 }
 
 # Collect missing packages first, then install them in a single apt
@@ -81,7 +84,7 @@ pkg update -y -o Dpkg::Use-Pty=0 || {
 # cost for each one.
 missing=""
 for pkg in $SETUP_PKGS; do
-    if dpkg -s "$pkg" &>/dev/null; then
+    if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) == *" ok installed" ]]; then
         printfc "$GREEN" "%s already installed." "$pkg"
     else
         missing+="$pkg "
@@ -98,8 +101,7 @@ if [ -n "$missing" ]; then
             if pkg install -y "$pkg"; then
                 printfc "$GREEN" "Installed %s" "$pkg"
             else
-                printfc "$RED" "Failed: %s" "$pkg"
-                had_error=1
+                _fail "Failed to install %s" "$pkg"
             fi
         done
     fi
@@ -111,9 +113,9 @@ fi
 
 printfc "$BLUE" "\n>Linking Configuration Files"
 
-_link_dotfiles "$CONFIG_PATH" || exit 1
+_link_dotfiles "$CONFIG_PATH" || _fail "Could not link all dotfiles."
 for rel in "${_DOT_CONFLICTS[@]}"; do
-    printfc "$YELLOW" "Skipped, keeping both existing file and backup: %s" "$rel"
+    _fail "Kept conflicting path or backup for %s" "$rel"
 done
 for rel in "${_DOT_BACKED_UP[@]}"; do
     printfc "$YELLOW" "Backed up existing file: %s -> %s.bak" "$rel" "$rel"
@@ -128,21 +130,8 @@ done
 
 printfc "$BLUE" "\n>Configuring Global Environment Variables"
 
-SYSTEM_PROFILE_DIR="$PREFIX/etc/profile.d"
-CONFIG_ENV_FILE="$SYSTEM_PROFILE_DIR/termux_config.sh"
-
-mkdir -p "$SYSTEM_PROFILE_DIR"
-
-printfc "$GREEN" "Deploying TERMUX_CONFIG_PATH into system environment..."
-
-cat > "$CONFIG_ENV_FILE" << EOF
-# Global Configuration Path Environment Variable
-export TERMUX_CONFIG_PATH="$CONFIG_PATH"
-EOF
-
-chmod 755 "$CONFIG_ENV_FILE"
-printfc "$GREEN" "Created system profile script: %s" "$CONFIG_ENV_FILE"
-source "$CONFIG_ENV_FILE"
+_generated_file setup "$PREFIX/etc/profile.d/termux_config.sh" _profile_text ||
+    _fail "Could not install config profile. Check for an existing or edited file."
 
 # ==============================================================================
 # 2c. GIT CREDENTIAL STORE
@@ -150,14 +139,8 @@ source "$CONFIG_ENV_FILE"
 
 printfc "$BLUE" "\n>Git Credentials"
 
-if ! command -v git &>/dev/null; then
-    printfc "$YELLOW" "git missing. Skipped credential store."
-elif [ -n "$(git config --global --get credential.helper)" ]; then
-    printfc "$GREEN" "Git credential helper already set."
-else
-    git config --global credential.helper store
-    printfc "$GREEN" "Git credential helper set to store (plain text, ~/.git-credentials)."
-fi
+_git_setting setup credential.helper store credential ||
+    _fail "Could not configure Git credential helper."
 
 # ==============================================================================
 # 3. TEALDEER
@@ -169,11 +152,10 @@ if command -v tldr &>/dev/null; then
     if tldr --update; then
         printfc "$GREEN" "tldr cache updated."
     else
-        printfc "$RED" "tldr cache update failed."
-        had_error=1
+        _fail "tldr cache update failed."
     fi
 else
-    printfc "$YELLOW" "tldr binary missing. Skipped cache update."
+    _fail "Missing tldr binary."
 fi
 
 # ==============================================================================
@@ -182,38 +164,13 @@ fi
 
 printfc "$BLUE" "\n>Services & Boot Setup"
 
-mkdir -p "$HOME/.termux/boot"
-
-BOOT_SERVICES="$HOME/.termux/boot/10-services.sh"
-if [ ! -f "$BOOT_SERVICES" ]; then
-    cat > "$BOOT_SERVICES" << 'EOF'
-#!/data/data/com.termux/files/usr/bin/sh
-source /data/data/com.termux/files/usr/etc/profile.d/start-services.sh
-EOF
-    chmod +x "$BOOT_SERVICES"
-    printfc "$GREEN" "Boot script created: 10-services.sh"
+_generated_file setup "$HOME/.termux/boot/10-services.sh" _boot_text ||
+    _fail "Could not install service startup script. Check for an existing or edited file."
+_sshd_diversion setup || _fail "Could not protect SSH autostart from package updates."
+if _enable_ssh; then
+    printfc "$GREEN" "SSH enabled and running."
 else
-    printfc "$GREEN" "Boot script exists."
-fi
-
-if command -v sv-enable &>/dev/null; then
-    source "$BOOT_SERVICES"
-    # No fixed sleep here: the sv up retry loop below waits for runsvdir to
-    # pick up the service.
-    sv-enable sshd
-    ssh_up=0
-    for i in $(seq 1 10); do
-        sv up sshd &>/dev/null && { ssh_up=1; break; }
-        sleep 1
-    done
-    if [ "$ssh_up" -eq 1 ]; then
-        printfc "$GREEN" "SSH enabled."
-    else
-        printfc "$RED" "SSH failed to start. Check with 'sv status sshd'."
-        had_error=1
-    fi
-else
-    printfc "$YELLOW" "termux-services missing. Skipped SSH."
+    _fail "SSH failed to start. Check with 'sv status sshd'."
 fi
 
 # ==============================================================================
@@ -224,13 +181,11 @@ printfc "$BLUE" "\n>Mapping Global Scripts"
 
 for main_script in "$CONFIG_PATH"/tools/*.sh; do
     name="$(basename "$main_script" .sh)"
-    if [ -f "$main_script" ]; then
-        chmod +x "$main_script"
-        rm -f "$PREFIX/bin/$name"
-        ln -s "$main_script" "$PREFIX/bin/$name"
+    if [[ -f $main_script ]] && { [[ -x $main_script ]] || chmod +x "$main_script"; } &&
+       _install_link "$main_script" "$PREFIX/bin/$name"; then
         printfc "$GREEN" "Mapped %s." "$name"
     else
-        printfc "$YELLOW" "Missing: %s.sh" "$name"
+        _fail "Cannot map %s. Check permissions and existing files." "$name"
     fi
 done
 
@@ -240,17 +195,9 @@ done
 
 printfc "$BLUE" "\n>Password Configuration"
 
-if [ -f "$HOME/.termux_authinfo" ]; then
-    printfc "$GREEN" "Password set."
-else
-    while [ ! -f "$HOME/.termux_authinfo" ]; do
-        printfc "$YELLOW" "Set a password:"
-        passwd
-        if [ ! -f "$HOME/.termux_authinfo" ]; then
-            printfc "$RED" "Passwords didn't match, try again."
-        fi
-    done
-    printfc "$GREEN" "Password set."
+if [[ ! -f $HOME/.termux_authinfo ]]; then
+    printfc "$YELLOW" "Set a password:"
+    passwd || _fail "Could not set the Termux password. Retry with passwd."
 fi
 
 # ==============================================================================
@@ -264,15 +211,14 @@ if [ -f "$WALLPAPER" ]; then
     if termux-wallpaper -f "$WALLPAPER"; then
         # Preserve the lock-screen wallpaper when yearwall is installed.
         if [ ! -f "$HOME/.config/termux-config-files/yearwall/yearwall_update.sh" ]; then
-            termux-wallpaper -f "$WALLPAPER" -l
+            termux-wallpaper -f "$WALLPAPER" -l || _fail "Failed to apply lock screen wallpaper."
         fi
-        printfc "$GREEN" "Wallpaper applied."
+        printfc "$GREEN" "Home wallpaper applied."
     else
-        printfc "$RED" "Failed to apply wallpaper."
-        had_error=1
+        _fail "Failed to apply wallpaper."
     fi
 else
-    printfc "$YELLOW" "Missing: wallpaper.png"
+    _fail "Missing wallpaper.png"
 fi
 
 # ==============================================================================
@@ -283,22 +229,11 @@ printfc "$BLUE" "\n>Downloading Nerd Font"
 
 _font_setup
 case $? in
-    0)
-        printfc "$GREEN" "Font downloaded."
-        printfc "$GREEN" "Font linked."
-        ;;
-    1)
-        printfc "$GREEN" "Font already up to date."
-        printfc "$GREEN" "Font linked."
-        ;;
-    2)
-        printfc "$RED" "Download failed. Check internet."
-        exit 1
-        ;;
-    3)
-        printfc "$RED" "Font asset not found."
-        exit 1
-        ;;
+    0) printfc "$GREEN" "Font installed." ;;
+    1) printfc "$GREEN" "Font already up to date." ;;
+    4) _fail "Font path occupied. Kept existing files." ;;
+    5) _fail "Using cached font. Could not verify latest version." ;;
+    *) _fail "Failed to download, verify or link the font." ;;
 esac
 
 # ==============================================================================
@@ -317,17 +252,18 @@ for entry in "${CLONE_REPOS[@]}"; do
     if [ -d "$repo_path/.git" ]; then
         printfc "$GREEN" "%s already cloned at %s" "$repo_name" "${repo_path/#$HOME/\~}"
     elif [ -e "$repo_path" ]; then
-        printfc "$YELLOW" "Destination %s already exists, skipping %s" "${repo_path/#$HOME/\~}" "$repo_name"
+        _fail "Destination %s already exists, skipping %s" "${repo_path/#$HOME/\~}" "$repo_name"
     elif [ ! -d "$HOME/storage/shared" ]; then
-        printfc "$YELLOW" "Shared storage not available, skipping %s." "$repo_name"
+        _fail "Shared storage not available, skipping %s." "$repo_name"
     else
         printfc "$YELLOW" "Cloning %s..." "$repo_name"
         if git clone --depth 1 "$repo_url" "$repo_path"; then
-            git config --global --add safe.directory "$(realpath "$repo_path")"
+            physical=$(realpath -e "$repo_path") &&
+                _git_setting setup safe.directory "$physical" "$repo_name.safe" ||
+                _fail "Could not register Git directory for %s" "$repo_name"
             printfc "$GREEN" "Cloned %s to %s" "$repo_name" "${repo_path/#$HOME/\~}"
         else
-            printfc "$RED" "Failed to clone %s." "$repo_url"
-            had_error=1
+            _fail "Failed to clone %s." "$repo_url"
         fi
     fi
 done
@@ -336,10 +272,4 @@ done
 # DONE
 # ==============================================================================
 
-echo ""
-if [ "$had_error" -eq 1 ]; then
-    printfc "$YELLOW" "Setup finished with some errors — review the messages above."
-else
-    printfc "$GREEN" "Setup complete! Run exit and relaunch Termux."
-fi
-echo ""
+_finish Setup

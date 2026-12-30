@@ -7,11 +7,12 @@ source "$TERMUX_CONFIG_PATH/helpers/printer.sh"
 source "$TERMUX_CONFIG_PATH/helpers/dep-checker.sh"
 source "$TERMUX_CONFIG_PATH/helpers/wpm-helper.sh"
 
-if ! _test_dependencies "wireproxy" "sv" "sv-enable" "fzf"; then
+if ! _test_dependencies "wireproxy" "sv" "sv-enable" "sv-disable" "cmp" "fzf"; then
     printfc "$NORD_RED" "Missing dependencies: %s" "${_MISSING_DEPS[*]}"
     exit 1
 fi
 
+export SVDIR="$PREFIX/var/service"
 SERVICE_BASE_DIR="$PREFIX/var/service"
 CONFIG_DIR="$HOME/.config/termux-config-files/wpm"
 
@@ -109,15 +110,18 @@ add_proxy() {
     local wg_path="$2"
     local proxy_port="$3"
 
-    # Clean the custom name format
-    custom_name=$(echo "$custom_name" | sed 's/[^a-zA-Z0-9_-]//g')
+    if [[ ! $custom_name =~ ^[[:alnum:]_][[:alnum:]_.-]*$ ||
+          ! $proxy_port =~ ^[1-9][0-9]{0,4}$ ]] || (( proxy_port > 65535 )); then
+        printfc "$NORD_RED" "Invalid tunnel name or port."
+        return 1
+    fi
 
     local service_name="${custom_name}-wpm"
     local FINAL_CONFIG="$CONFIG_DIR/${custom_name}.conf"
     local SERVICE_DIR="$SERVICE_BASE_DIR/$service_name"
 
     # Check for duplicate name
-    if [ -d "$SERVICE_DIR" ] || [ -f "$FINAL_CONFIG" ]; then
+    if [[ -L $CONFIG_DIR || -e $SERVICE_DIR || -L $SERVICE_DIR || -e $FINAL_CONFIG || -L $FINAL_CONFIG ]]; then
         printfc "$NORD_RED" "A tunnel or config with the name '%s' already exists." "$custom_name"
         return 1
     fi
@@ -128,48 +132,42 @@ add_proxy() {
         return 1
     fi
 
-    # Each tunnel needs its own listening port.
-    if [ -d "$CONFIG_DIR" ]; then
-        for conf in "$CONFIG_DIR"/*.conf; do
-            [ -e "$conf" ] || break
-            local existing_port
-            existing_port=$(grep "BindAddress" "$conf" | cut -d':' -f2)
-            if [ "$existing_port" = "$proxy_port" ]; then
-                printfc "$NORD_RED" "Port %s is already in use by %s" "$proxy_port" "$(basename "$conf")"
-                return 1
-            fi
-        done
-    fi
-    mkdir -p "$CONFIG_DIR"
-
-    # Save and modify config based on whether [Socks5] configuration exists
-    if grep -q "^\[Socks5\]" "$wg_path"; then
-        command cp "$wg_path" "$FINAL_CONFIG"
-        local existing_port=$(grep "BindAddress" "$wg_path" | cut -d':' -f2)
-        printfc "$NORD_SNOW_1" "Socks5 configuration block detected."
-        printfc "$NORD_SNOW_1" "Port: %s" "${existing_port:-unknown}"
-
-        if [ "$existing_port" != "$proxy_port" ]; then
-            printfc "$NORD_YELLOW" "Note: Embedded config port (%s) differs from request (%s)." "$existing_port" "$proxy_port"
+    local conf existing_port embedded=0
+    if grep -q '^\[Socks5\]' "$wg_path"; then
+        embedded=1
+        existing_port=$(grep "BindAddress" "$wg_path" | cut -d':' -f2)
+        if [[ $existing_port != "$proxy_port" ]]; then
+            printfc "$NORD_RED" "Embedded Socks5 port must match %s." "$proxy_port"
+            return 1
         fi
-    else
-        {
-            echo "[Socks5]"
-            echo "BindAddress = 127.0.0.1:$proxy_port"
-            echo ""
-            cat "$wg_path"
-        } > "$FINAL_CONFIG"
-        printfc "$NORD_SNOW_1" "Config saved as %s" "$(basename "$FINAL_CONFIG")"
-        printfc "$NORD_SNOW_1" "Port: %s" "${proxy_port}"
     fi
+    for conf in "$CONFIG_DIR"/*.conf; do
+        [[ -f $conf ]] || continue
+        if grep "BindAddress" "$conf" | cut -d':' -f2 | grep -Fxq "$proxy_port"; then
+            printfc "$NORD_RED" "Port %s is already in use by %s" "$proxy_port" "${conf##*/}"
+            return 1
+        fi
+    done
 
-    echo ""
-    mkdir -p "$SERVICE_DIR"
-    cat > "$SERVICE_DIR/run" << RUNEOF
-#!/data/data/com.termux/files/usr/bin/sh
-exec wireproxy -s -c "$FINAL_CONFIG" 2>&1
-RUNEOF
-    chmod +x "$SERVICE_DIR/run"
+    umask 077
+    mkdir -p "$CONFIG_DIR" || return 1
+    if ! (
+        set -C
+        {
+            if (( ! embedded )); then
+                printf '[Socks5]\nBindAddress = 127.0.0.1:%s\n\n' "$proxy_port" || exit 1
+            fi
+            cat -- "$wg_path"
+        } > "$FINAL_CONFIG"
+    ); then
+        printfc "$NORD_RED" "Could not create %s." "$FINAL_CONFIG"
+        return 1
+    fi
+    mkdir "$SERVICE_DIR" && _wpm_runner "$FINAL_CONFIG" > "$SERVICE_DIR/run" &&
+        chmod +x "$SERVICE_DIR/run" || {
+            printfc "$NORD_RED" "Could not install service. Config kept at %s." "$FINAL_CONFIG"
+            return 1
+        }
 
     local waited=0
     until [ -p "$SERVICE_DIR/supervise/ok" ] || [ "$waited" -ge 50 ]; do
@@ -190,12 +188,13 @@ RUNEOF
         printfc "$NORD_GREEN" "Tunnel enabled: %s" "$service_name"
     else
         printfc "$NORD_RED" "Failed to enable tunnel."
+        return 1
     fi
     echo ""
 }
 
 _tunnel_action() {
-    local verb="$1" gerund="$2" past="$3"
+    local verb="$1" gerund="$2" past="$3" failed=0
     local selections
     selections=$(_select_tunnels_fzf "Select tunnel(s) to $verb: ") || return 0
 
@@ -204,36 +203,29 @@ _tunnel_action() {
         [[ -z "$line" ]] && continue
         local s_name=$(echo "$line" | awk '{print $1}')
         printfc "$NORD_SNOW_1" "$gerund: %s" "$s_name"
-        sv "$verb" "$s_name" && printfc "$NORD_GREEN" "$past: %s" "$s_name" || printfc "$NORD_RED" "Failed to $verb: %s" "$s_name"
+        if sv "$verb" "$s_name"; then
+            printfc "$NORD_GREEN" "$past: %s" "$s_name"
+        else
+            printfc "$NORD_RED" "Failed to $verb: %s" "$s_name"
+            failed=1
+        fi
     done <<< "$selections"
-    echo ""
+    return "$failed"
 }
 
 remove_proxy() {
-    local selections
+    local selections s_name failed=0
     selections=$(_select_tunnels_fzf "Select tunnel(s) to remove: ") || return 0
-
-    echo ""
-    while read -r line; do
-        [[ -z "$line" ]] && continue
-        local s_name=$(echo "$line" | awk '{print $1}')
-
-        # Service name is "name-wpm", but the conf file to delete/backup is just "name.conf"
-        local base_name="${s_name%-wpm}"
-        local conf_file="$CONFIG_DIR/${base_name}.conf"
-
-        local had_config=0
-        [ -f "$conf_file" ] && had_config=1
+    while IFS= read -r s_name; do
+        [[ -n $s_name ]] || continue
         if _remove_wpm_tunnel "$s_name" "$CONFIG_DIR" "$SERVICE_BASE_DIR"; then
-            [ "$had_config" = 1 ] && printfc "$NORD_GREEN" "Backup: ~/wpm-backups/%s.conf" "$base_name"
-            printfc "$NORD_GREEN" "Removed: %s" "$s_name"
-        elif [ "$?" -eq 2 ]; then
-            printfc "$NORD_YELLOW" "Backup failed, kept tunnel: %s" "$s_name"
+            printfc "$NORD_GREEN" "Removed %s. Backup: %s" "$s_name" "$_WPM_BACKUP"
         else
-            printfc "$NORD_YELLOW" "Removed files for %s, but sv-disable reported failure." "$s_name"
+            printfc "$NORD_RED" "Could not remove %s. Check service and backups." "$s_name"
+            failed=1
         fi
     done <<< "$selections"
-    echo ""
+    return "$failed"
 }
 
 refresh_proxies() {
@@ -257,6 +249,7 @@ refresh_proxies() {
         printfc "$NORD_GREEN" "All tunnels restarted."
     else
         printfc "$NORD_RED" "Failed to restart %s tunnel(s)." "$failed"
+        return 1
     fi
     echo ""
 }

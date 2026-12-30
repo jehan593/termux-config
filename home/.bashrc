@@ -6,13 +6,11 @@ source "$TERMUX_CONFIG_PATH/helpers/printer.sh"
 source "$TERMUX_CONFIG_PATH/helpers/dep-checker.sh"
 source "$TERMUX_CONFIG_PATH/helpers/repo-list.sh"
 
-if ! _test_dependencies "starship" "zoxide" "nvim" "fzf" "fd" "trash-put" "trash-empty" "termux-open-url" "exiftool"; then
-    printfc "$NORD_RED" "Missing dependencies: %s" "${_MISSING_DEPS[*]}"
-    printfc "$NORD_RED" "Skipping shell configuration. Run setup.sh to install missing dependencies."
-    unset PROMPT_COMMAND
-    PS1='\u@\h:\w\$ '
+_require_commands() {
+    _test_dependencies "$@" && return 0
+    printfc "$NORD_RED" "Missing commands: %s. Run setup.sh." "${_MISSING_DEPS[*]}" >&2
     return 1
-fi
+}
 
 # --- History Settings ---
 HISTSIZE=10000
@@ -21,47 +19,38 @@ HISTCONTROL=ignoredups:erasedups
 shopt -s histappend
 
 # --- Default Editor ---
-export EDITOR=nvim
+command -v nvim >/dev/null && export EDITOR=nvim
 
-# Shared runtime cache (sys battery/IP data, starship init script, ...)
+# Shared runtime cache (sys battery data, starship init script, ...)
 _SYS_CACHE_DIR="$HOME/.cache/termux-config"
 _SYS_CACHE="$_SYS_CACHE_DIR/sys"
 _SYS_TTL=60
 
 # --- Shell Prompt ---
 
-# starship's init script costs a process spawn on every shell start. Its
-# output is deterministic for a given starship version, so cache it keyed by
-# version — a starship upgrade regenerates automatically, and any cache
-# problem falls back to the direct eval. Use --print-full-init: plain
-# `init bash` only emits a one-line bootstrap that would still spawn starship
-# on every shell start, making the cache pointless.
+# Key the full init by binary identity and change time. Other sessions only
+# see complete cache files, even during an upgrade.
 _init_starship_cached() {
-    local ver cache_file
-    ver=$(starship --version 2>/dev/null | awk 'NR==1 {print $2}')
-    if [ -n "$ver" ]; then
-        cache_file="$_SYS_CACHE_DIR/starship-$ver-full.bash"
-        if [ ! -s "$cache_file" ]; then
-            mkdir -p "$_SYS_CACHE_DIR"
-            starship init bash --print-full-init > "$cache_file" 2>/dev/null || rm -f "$cache_file"
-        fi
-        if [ -s "$cache_file" ]; then
-            source "$cache_file"
-            return
-        fi
+    local bin stamp cache="$_SYS_CACHE_DIR/starship.bash" header init tmp
+    bin=$(type -P starship) || return 1
+    stamp=$(stat -Lc '%d:%i:%Z:%s' "$bin") || return 1
+    if [[ -s $cache && -O $cache && ! -L $cache ]] &&
+       IFS= read -r header < "$cache" && [[ $header == "# $stamp" ]]; then
+        source "$cache" && return 0
     fi
-    eval "$(starship init bash)"
+    init=$("$bin" init bash --print-full-init) && [[ -n $init ]] || return 1
+    if mkdir -p "$_SYS_CACHE_DIR" && tmp=$(mktemp "$cache.XXXXXXXX"); then
+        printf '# %s\n%s\n' "$stamp" "$init" > "$tmp" && mv -fT "$tmp" "$cache" || rm -f "$tmp"
+    fi
+    eval "$init"
 }
-_init_starship_cached
-eval "$(zoxide init bash)"
+_init_starship_cached || PS1='\u@\h:\w\$ '
+if command -v zoxide >/dev/null; then eval "$(zoxide init bash)"; fi
 
 # --- System Functions ---
 
-# Battery and IP come from the Termux:API app (hundreds of ms up to seconds per
-# call), and sys runs on every shell start and every 'clear'. Cache both with a
-# short TTL and refresh the two queries in parallel when the cache expires.
-# (_SYS_CACHE_DIR / _SYS_TTL are defined in the shell prompt section above.)
-
+# Cache only the battery. Query the live IP separately because concurrent
+# Termux:API calls interfere with each other.
 _sys_refresh() {
     mkdir -p "$_SYS_CACHE_DIR"
     # File redirects, NOT pipes: `timeout` kills the CLI after N seconds, but
@@ -69,14 +58,15 @@ _sys_refresh() {
     # substitution for tens of seconds. With a file redirect the command
     # returns as soon as `timeout` fires. The two calls stay sequential —
     # concurrent termux-api calls clobber each other's result.
-    local batt_file="$_SYS_CACHE_DIR/.batt"
+    local batt_file="$_SYS_CACHE_DIR/.batt.$BASHPID"
     timeout 4 termux-battery-status 2>/dev/null > "$batt_file"
 
     local batt_pct batt_state
-    eval "$(awk -F'[:,]' '
-        /percentage/ { gsub(/ /,"",$2); print "batt_pct=" $2 }
-        /status/     { gsub(/[" ]/,"",$2); print "batt_state=" $2 }
-    ' "$batt_file")"
+    read -r batt_pct batt_state < <(awk -F'[:,]' '
+        /"percentage"/ { gsub(/ /,"",$2); pct=$2 }
+        /"status"/     { gsub(/[" ]/,"",$2); state=$2 }
+        END { if (pct ~ /^[0-9]+$/) print pct, state }
+    ' "$batt_file")
     local batt_status="N/A"
     if [ -n "$batt_pct" ]; then
         batt_status="${batt_pct}% (${batt_state,,})"
@@ -114,7 +104,7 @@ sys() {
 
     # 3. Local IP — read live on every run so network changes show immediately.
     mkdir -p "$_SYS_CACHE_DIR"
-    local ip_file="$_SYS_CACHE_DIR/.ip"
+    local ip_file="$_SYS_CACHE_DIR/.ip.$BASHPID"
     timeout 2 termux-wifi-connectioninfo 2>/dev/null > "$ip_file"
     local ip_addr=$(grep -i '"ip"' "$ip_file" | awk -F'"' '{print $4}' | grep -v '^0')
     rm -f "$ip_file"
@@ -226,236 +216,10 @@ syscheck() {
     echo ""
 }
 
-# --- Upgradable Package List (shared by cup and upp) ---
-
-# Echoes one line per upgradable package in apt's format:
-#   name/repo newversion arch [upgradable from: oldversion]
-# Run 'pkg update' first for fresh data.
-_upgradable_pkgs() {
-    apt list --upgradable 2>/dev/null | grep '\[upgradable'
-}
-
-# Prints the list as "name [old → new]" plus a summary line.
-_print_upgradable() {
-    local upgradable="$1"
-    if [ -z "$upgradable" ]; then
-        printfc "$NORD_GREEN" "Up to date."
-        return 0
-    fi
-
-    printf '%s\n' "$upgradable" | while read -r line; do
-        [[ -z "$line" ]] && continue
-        local pkg="${line%%/*}"
-        local rem="${line#*/}"
-        rem="${rem#* }"
-        local new_ver="${rem%% *}"
-        local old_ver="$(printf '%s' "$line" | sed 's/.*from: //; s/]$//')"
-        printfc -n "$NORD_YELLOW" "%s  " "$pkg"
-        printfc "$NORD_SNOW_1" "[%s → %s]" "$old_ver" "$new_ver"
-    done
-
-    local count=$(printf '%s\n' "$upgradable" | grep -c '\[upgradable')
-    printfc "$NORD_YELLOW" "\n%s update(s) available." "$count"
-}
-
-cup() {
-    source "$TERMUX_CONFIG_PATH/helpers/font.sh"
-
-    # The two quick checks run detached while the slow 'pkg update' runs.
-    # They must NOT be plain background jobs of this shell: an interactive
-    # shell prints job-control noise ("[1] 1234", "Exit 1") for those, and
-    # `set +m` does not reliably suppress it. Launching the job inside a
-    # subshell that exits immediately orphans it silently; cup polls for the
-    # result files below.
-    local check_dir="$_SYS_CACHE_DIR/cup.$$"
-    mkdir -p "$check_dir"
-    local font_rc_file="$check_dir/font-rc" git_file="$check_dir/git" repos_file="$check_dir/repos" done_file="$check_dir/done"
-    local entry repo_url repo_dest repo_path repo_name
-    (
-        {
-            _font_check > /dev/null 2>&1
-            echo $? > "$font_rc_file"
-            git -C "$TERMUX_CONFIG_PATH" fetch --quiet 2>/dev/null
-            git -C "$TERMUX_CONFIG_PATH" rev-list --count 'HEAD..@{u}' 2>/dev/null > "$git_file"
-            : > "$repos_file"
-            for entry in "${CLONE_REPOS[@]}"; do
-                IFS='|' read -r repo_url repo_dest <<< "$entry"
-                repo_path="${repo_dest/#\~/$HOME}"
-                repo_name="${repo_url##*/}"
-                repo_name="${repo_name%.git}"
-                [ -d "$repo_path/$repo_name/.git" ] || continue
-                _git_behind_status "$repo_path/$repo_name" "$repo_name" >> "$repos_file"
-            done
-            echo done > "$done_file"
-        } &
-    ) > /dev/null 2>&1
-
-    printfc "$NORD_BLUE" "\n>Packages"
-    if ! pkg update -y -o Dpkg::Use-Pty=0 > /dev/null 2>&1; then
-        printfc "$NORD_RED" "Could not refresh the package list. Showing saved results."
-    fi
-    _print_upgradable "$(_upgradable_pkgs)"
-
-    # Collect the detached checks; capped so a hung check can't stall cup.
-    local waited=0
-    while [ ! -f "$done_file" ] && [ "$waited" -lt 150 ]; do
-        sleep 0.1
-        waited=$((waited + 1))
-    done
-
-    printfc "$NORD_BLUE" "\n>Martian Mono Font"
-    local font_rc=2
-    [ -s "$font_rc_file" ] && font_rc=$(<"$font_rc_file")
-    case "$font_rc" in
-        0)  printfc "$NORD_YELLOW" "Update available." ;;
-        2)  printfc "$NORD_YELLOW" "Could not check for font updates. Try again later." ;;
-        *)  printfc "$NORD_GREEN" "Up to date." ;;
-    esac
-
-    printfc "$NORD_BLUE" "\n>Termux Config"
-    local behind=""
-    [ -s "$git_file" ] && behind=$(head -n1 "$git_file")
-    case "$behind" in
-        ''|0) printfc "$NORD_GREEN" "Up to date." ;;
-        *)    printfc "$NORD_YELLOW" "%s new commit(s). Run 'upc'." "$behind" ;;
-    esac
-
-    if [ -s "$repos_file" ]; then
-        printfc "$NORD_BLUE" "\n>Cloned Repos"
-        local label val
-        while IFS='|' read -r label val; do
-            case "$val" in
-                0)        printfc "$NORD_GREEN" "%s: up to date." "$label" ;;
-                ''|*[!0-9]*) printfc "$NORD_YELLOW" "%s: could not check (%s)." "$label" "$val" ;;
-                *)        printfc "$NORD_YELLOW" "%s: %s commit(s) behind. Run 'uprep'." "$label" "$val" ;;
-            esac
-        done < "$repos_file"
-    fi
-
-    rm -rf "$check_dir"
-    echo ""
-}
-
-upp() {
-    if ! pkg update -y -o Dpkg::Use-Pty=0 > /dev/null 2>&1; then
-        printfc "$NORD_RED" "Could not refresh the package list. Showing saved results."
-    fi
-    local pending=$(_upgradable_pkgs)
-    if [ -n "$pending" ]; then
-        _print_upgradable "$pending"
-        echo ""
-    fi
-
-    # 'pkg upgrade' would run 'apt update' again internally (pkg is a wrapper:
-    # select_mirror + apt update + apt full-upgrade). The index is already
-    # fresh from the refresh above, so jump straight to the upgrade transaction.
-    if apt full-upgrade -y; then
-        printfc "$NORD_GREEN" "Upgrade complete."
-    else
-        printfc "$NORD_RED" "Upgrade failed."
-    fi
-    echo ""
-}
-
-upall() {
-    printfc "$NORD_BLUE" "\n>Upgrading Packages"
-    upp
-    upfont
-    uprep
-    printfc "$NORD_BLUE" "\n>Syncing Config"
-    upc
-}
-
-upc() {
-    local before after
-    before=$(git -C "$TERMUX_CONFIG_PATH" rev-parse HEAD)
-    if git -C "$TERMUX_CONFIG_PATH" pull --rebase --autostash; then
-        after=$(git -C "$TERMUX_CONFIG_PATH" rev-parse HEAD)
-        if [ "$before" != "$after" ]; then
-            printfc "$NORD_YELLOW" "Run 'reload' to apply updated configuration."
-        fi
-    else
-        printfc "$NORD_RED" "Config sync failed."
-    fi
-    echo ""
-}
-
-_git_behind_status() {
-    local repo_path="$1" label="$2" behind err
-    if ! err=$(git -C "$repo_path" fetch --quiet 2>&1); then
-        printf '%s|fetchfail: %s\n' "$label" "$(printf '%s' "$err" | tail -n1)"
-        return 0
-    fi
-    if ! behind=$(git -C "$repo_path" rev-list --count 'HEAD..@{u}' 2>/dev/null); then
-        printf '%s|noupstream\n' "$label"
-        return 0
-    fi
-    printf '%s|%s\n' "$label" "$behind"
-}
-
-uprep() {
-    printfc "$NORD_BLUE" "\n>Repo Sync"
-    local entry repo_url repo_dest repo_path repo_name status label behind
-    local found=false updated=0
-    for entry in "${CLONE_REPOS[@]}"; do
-        IFS='|' read -r repo_url repo_dest <<< "$entry"
-        repo_path="${repo_dest/#\~/$HOME}"
-        repo_name="${repo_url##*/}"
-        repo_name="${repo_name%.git}"
-        repo_path="$repo_path/$repo_name"
-        [ -d "$repo_path/.git" ] || continue
-        found=true
-        status=$(_git_behind_status "$repo_path" "$repo_name")
-        IFS='|' read -r label behind <<< "$status"
-        if [[ "$behind" =~ ^[0-9]+$ ]]; then
-            (( behind == 0 )) && continue
-            printfc "$NORD_YELLOW" "Pulling %s..." "$repo_name"
-            if git -C "$repo_path" pull --rebase --autostash; then
-                printfc "$NORD_GREEN" "Updated %s" "$repo_name"
-                ((updated++))
-            else
-                printfc "$NORD_RED" "Failed to update %s." "$repo_name"
-            fi
-        else
-            printfc "$NORD_RED" "Could not check %s (%s)." "$repo_name" "$behind"
-        fi
-    done
-    if [[ "$found" == false ]]; then
-        printfc "$NORD_YELLOW" "No cloned repos found — run setup.sh to clone them."
-    elif (( updated == 0 )); then
-        printfc "$NORD_GREEN" "All repos up to date"
-    else
-        printfc "$NORD_YELLOW" "%d repo(s) updated" "$updated"
-    fi
-    echo ""
-}
-
-upfont() {
-    source "$TERMUX_CONFIG_PATH/helpers/font.sh"
-
-    printfc "$NORD_BLUE" "\n>Updating Nerd Font"
-    local rc=0
-    _font_setup || rc=$?
-    case "$rc" in
-        0)
-            printfc "$NORD_GREEN" "Font updated."
-            ;;
-        1)
-            printfc "$NORD_GREEN" "Font already up to date."
-            ;;
-        2)
-            printfc "$NORD_RED" "Download failed. Check internet."
-            return 1
-            ;;
-        3)
-            printfc "$NORD_RED" "Font asset not found."
-            return 1
-            ;;
-    esac
-    echo ""
-}
+source "$TERMUX_CONFIG_PATH/helpers/updates.sh"
 
 inst() {
+    _require_commands fzf apt-cache || return 1
     local selected=$(apt-cache pkgnames 2>/dev/null | sort | fzf \
         -m \
         --header='(TAB: Select, Enter: Install)' \
@@ -475,6 +239,7 @@ inst() {
 }
 
 uinst() {
+    _require_commands fzf dpkg-query || return 1
     local selected=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 ~ /^ii/ {print $2}' | fzf \
         -m \
         --header='(TAB: Select, Enter: Uninstall)' \
@@ -498,8 +263,8 @@ cleanup() {
     pkg clean
     apt autoremove -y
     if [ -d "$HOME/.trash" ] && [ -n "$(ls -A "$HOME/.trash" 2>/dev/null)" ]; then
-        local trash_size=$(du -sh "$HOME/.trash" 2>/dev/null | awk '{print $1}')
-        yes | trash-empty --trash-dir "$HOME/.trash" 0
+        _require_commands trash-empty || return 1
+        yes | trash-empty --trash-dir "$HOME/.trash" 0 || return 1
         printfc "$NORD_BLUE" "\n>Trash"
         printfc "$NORD_GREEN" "Trash emptied."
     fi
@@ -520,6 +285,7 @@ sz() {
 }
 
 trash() {
+    _require_commands trash-put || return 1
     local targets=()
     for arg in "$@"; do
         if [[ -e "$arg" || -L "$arg" ]]; then
@@ -618,6 +384,7 @@ trashls() {
 }
 
 trashclean() {
+    _require_commands trash-empty || return 1
     local entries count name date path
     entries=$(_trash_entries)
     count=$(ls -A "$HOME/.trash/files" 2>/dev/null | grep -c .)
@@ -639,11 +406,12 @@ trashclean() {
         return 0
     fi
 
-    yes | trash-empty --trash-dir "$HOME/.trash" 0
+    yes | trash-empty --trash-dir "$HOME/.trash" 0 || return 1
     printfc "$NORD_GREEN" "Trash emptied."
 }
 
 trashdel() {
+    _require_commands fzf || return 1
     if [ -z "$(_trash_entries)" ]; then
         printfc "$NORD_GREEN" "Trash is empty."
         return 0
@@ -674,6 +442,7 @@ trashdel() {
 }
 
 trashres() {
+    _require_commands fzf || return 1
     if [ -z "$(_trash_entries)" ]; then
         printfc "$NORD_GREEN" "Trash is empty."
         return 0
@@ -720,6 +489,7 @@ trashres() {
 }
 
 cleanimg() {
+    _require_commands exiftool || return 1
     if [ $# -eq 0 ]; then
         printfc "$NORD_YELLOW" "Usage: cleanimg <image>..."
         return 1
@@ -783,6 +553,7 @@ alias reload='source ~/.bashrc && printfc "$NORD_GREEN" "Shell reloaded."'
 alias clear='clear && sys'
 
 ff() {
+    _require_commands fd fzf || return 1
     if [ -z "$1" ]; then
         printfc "$NORD_YELLOW" "Usage: ff <path>"
         return 1
@@ -810,6 +581,7 @@ ff() {
 }
 
 _fhist() {
+    _require_commands fzf || return 1
     local selections=$(history | awk '{$1=""; print substr($0,2)}' | tac | awk '!seen[$0]++' | fzf \
         -m \
         --header='(Enter: Run)' \
@@ -830,9 +602,10 @@ _fhist() {
         READLINE_POINT=${#cmd}
     fi
 }
-bind -x '"\C-h": _fhist'
+[[ $- == *i* ]] && bind -x '"\C-h": _fhist'
 
 wa() {
+    _require_commands termux-open-url || return 1
     if [[ -z "$1" ]]; then
         printfc "$NORD_YELLOW" "Usage: wa <phone_number>"
         printfc "$NORD_SNOW_1" "Example: wa 0771234567"
@@ -858,4 +631,4 @@ wa() {
 }
 
 # --- Initialization ---
-sys
+if [[ $- == *i* ]]; then sys; fi

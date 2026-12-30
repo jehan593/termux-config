@@ -26,6 +26,29 @@ cd ~/termux-config
 bash setup.sh
 ```
 
+Open Termux:Boot once after installing the app. After the first unlock on each
+boot, its task runs the termux-services supervisor in the foreground so Android
+can see that Termux is still active. This keeps a Termux notification visible
+without requesting a wake lock. Login shells reuse the same supervisor.
+
+Setup enables SSH through termux-services. A local dpkg diversion redirects
+OpenSSH's packaged `sshd/down` file to `down.termux-config` so upgrades preserve
+the service setting. Check it with `sv status sshd` in a Termux login shell.
+Choosing to disable SSH during reset removes this diversion. Keeping SSH
+retains it and the service boot script.
+
+## Daily use
+
+- `cup` checks packages, the Martian Mono font and Git repositories concurrently.
+- `upp` upgrades packages after a successful refresh. `upfont`, `uprep` and
+  `upc` update the font, shared clones and this checkout respectively.
+- `upall` runs all four and lists failed steps. Update commands, setup and
+  reset return a nonzero status on failure.
+- Optional commands check their dependencies on use.
+- In Neovim, Space then q quits with unsaved-change protection. Space then Q
+  discards edits. Telescope loads on demand. For an existing installation run
+  `:Lazy update telescope.nvim` to install the pinned version.
+
 ## Reset
 
 Removes configuration links and tools, restores available backups, and lets you choose whether to remove tunnels, wallpaper setup, and SSH startup. Packages must be uninstalled separately:
@@ -33,14 +56,35 @@ Removes configuration links and tools, restores available backups, and lets you 
 ```bash
 bash reset.sh
 ```
+
 ## Backups on repeated runs
 
 Setup keeps one original per dotfile at `<path>.bak` and leaves correct links alone.
-If both a replacement and a backup exist, setup skips the path and reports it.
-Reset restores the backup only when removing a link pointing to this checkout.
-Existing extra backups are left for manual review.
+An existing backup, unrelated symlink or directory blocks replacement. Resolve
+conflicts manually and rerun setup. Reset restores the original only when the
+link points to this checkout. It leaves edited profile and boot scripts in place.
+Setup uses Git's plain-text `store` helper only if no global helper is configured.
+Reset uses records under `~/.config/termux-config-files/setup/` to undo Git values
+added by setup. It leaves pre-existing helpers alone.
 
-Removing a WPM tunnel replaces `~/wpm-backups/<name>.conf` with the latest config.
-If the backup fails, the tunnel stays in place.
+Reset checks clone identity and local Git state before and after confirmation.
+It keeps directories with local changes, ignored or untracked files, stashes,
+extra worktrees, or commits missing from locally fetched origin refs. A failed
+Git check also keeps the directory.
 
-Run `bash tests/backups.sh` to check these behaviors in a temporary home directory.
+Each WPM removal saves a private, verified copy in a unique directory under
+`~/wpm-backups/`. A failed backup or shutdown keeps the service files and
+config. Yearwall updates only its exact cron entry and stops on a read error.
+Font checks verify the release, symlink and cached font checksum. The first
+run after upgrading this checkout downloads the font to establish its checksum.
+
+## Tests
+
+Run from the checkout on Linux or in Termux. The tests use temporary files,
+local Git repositories and simulated services.
+
+```bash
+bash tests/backups.sh
+bash tests/installer.sh
+bash tests/reliability.sh
+```

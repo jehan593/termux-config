@@ -1,29 +1,41 @@
-# ==============================================================================
-# wpm-helper.sh — shared by tools/wpm.sh and reset.sh
-# ==============================================================================
+# Only operate on service directories containing our exact generated runner.
+_wpm_runner() {
+    printf '#!/data/data/com.termux/files/usr/bin/sh\nexec wireproxy -s -c "%s" 2>&1\n' "$1"
+}
 
-# Backs up a tunnel's config and tears down its service.
-# Returns 1 if sv-disable failed (caller decides how to report it); the
-# returns 2 before teardown if the backup cannot be saved.
-_remove_wpm_tunnel() {
-    local s_name="$1" conf_dir="$2" service_base_dir="$3"
-    local base_name="${s_name%-wpm}"
-    local conf_file="$conf_dir/${base_name}.conf"
-    local disabled=0
+_wpm_managed() {
+    local service=$1 config=$2 extra
+    [[ -d $service && ! -L $service && -f $service/run && ! -L $service/run &&
+       ! -L $service/down && ! -L $service/supervise ]] || return 1
+    extra=$(find "$service" -mindepth 1 -maxdepth 1 ! -name run ! -name down ! -name supervise -print -quit) || return 1
+    [[ -z $extra ]] && _wpm_runner "$config" | cmp -s - "$service/run"
+}
 
-    if [ -f "$conf_file" ]; then
-        local backup_dir="$HOME/wpm-backups" tmp
-        mkdir -p "$backup_dir" || return 2
-        tmp=$(mktemp "$backup_dir/.wpm.XXXXXXXX") || return 2
-        if ! cp "$conf_file" "$tmp" || ! mv -fT "$tmp" "$backup_dir/$base_name.conf"; then
-            rm -f "$tmp"
-            return 2
-        fi
+_wpm_backup() (
+    local config=$1 root="$HOME/wpm-backups" dir file
+    umask 077
+    [[ ! -L $root && ! -L $config && -s $config && -f $config ]] || return 1
+    mkdir -p "$root" || return 1
+    dir=$(mktemp -d "$root/$(date +%Y%m%d-%H%M%S).XXXXXXXX") || return 1
+    file="$dir/${config##*/}"
+    if ! cp -- "$config" "$file" || ! chmod 600 "$file" || ! cmp -s "$config" "$file"; then
+        rm -f -- "$file"
+        rmdir "$dir"
+        return 1
     fi
+    printf '%s\n' "$file"
+)
 
-    sv-disable "$s_name" > /dev/null 2>&1 || disabled=1
-    rm -rf "$service_base_dir/$s_name"
-    rm -f "$conf_file"
-
-    return "$disabled"
+# Return 2 for backup failures. Always leave the config in place when
+# stopping the service or verifying its identity fails.
+_remove_wpm_tunnel() {
+    local status name=$1 conf_dir=$2 service="$3/$1" config="$2/${1%-wpm}.conf"
+    _WPM_BACKUP=""
+    [[ $name =~ ^[[:alnum:]_][[:alnum:]_.-]*-wpm$ && ! -L $conf_dir ]] || return 1
+    _wpm_managed "$service" "$config" || return 1
+    _WPM_BACKUP=$(_wpm_backup "$config") || return 2
+    sv-disable "$name" >/dev/null 2>&1 || return 1
+    status=$(sv status "$name") && [[ $status == "down: $name:"* && -f $service/down ]] || return 1
+    _wpm_managed "$service" "$config" && cmp -s "$config" "$_WPM_BACKUP" || return 1
+    rm -rf -- "$service" && rm -- "$config"
 }
