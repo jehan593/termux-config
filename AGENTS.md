@@ -16,3 +16,14 @@ Run Bash syntax checks and the scripts under `tests/`. Use a temporary home and
 prefix for destructive cases. Distinguish simulated failures from live checks.
 On an authorized device, check the installed versions and actual effects.
 Verify SSH with a new connection before closing the existing session.
+
+## Current implementation only
+
+Never add or retain backward-compatibility code for superseded implementations.
+Remove obsolete paths, formats, templates, aliases and migration logic when you
+encounter them, along with tests and documentation that exist only to support
+them. Keep setup, updates and reset focused on the current implementation.
+
+Handle any authorized one-time migration directly on the affected device,
+outside the repository. Preserve user files, local edits and normal backup
+and recovery safeguards.

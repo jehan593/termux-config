@@ -8,7 +8,9 @@ A personal Termux (Android terminal emulator) dotfiles/config repo. Pure bash, n
 
 ## Commands
 
-See [AGENTS.md](AGENTS.md) for twin projects and review priorities.
+Follow [AGENTS.md](AGENTS.md) for project rules and review priorities.
+Never add or retain backward-compatibility code for superseded implementations.
+Keep one-time migrations outside the repository.
 Run `bash -n` for each changed script and run the offline checks listed in
 [README.md](README.md). Setup and reset affect the live device.
 
