@@ -8,7 +8,7 @@ Personal configuration and setup scripts for [Termux](https://termux.dev/), the 
 
 - **Configuration** — Bash, Neovim, Starship, Topgrade, and Termux settings, linked from `home/` into your home folder
 - **Nord theme** — terminal colors and matching wallpaper
-- **Martian Mono** — Mono Regular for Termux and Yearwall, plus four font files in Android's shared `Fonts` folder
+- **Martian Mono** — Mono Regular for Termux and Yearwall, plus four font files in Android's shared `Fonts/MartianMono` folder
 - **Services** — SSH and service startup scripts
 - **Custom tools** (installed to `$PREFIX/bin`):
   - `wpm` — manage wireproxy SOCKS5 tunnels
@@ -61,9 +61,11 @@ retains it and the service boot script.
 ### Shared fonts
 
 Setup and `upfont` copy Regular and Bold for both Martian Mono Nerd Font and
-Martian Mono Nerd Font Mono to `~/storage/shared/Fonts/`. Other apps can
+Martian Mono Nerd Font Mono to `~/storage/shared/Fonts/MartianMono/`. Other apps can
 import these TTF files. Termux and Yearwall keep using the private Mono
 Regular file. On an existing installation, run `upfont` once to add the copies.
+It moves verified copies from the old `Fonts/` location into `MartianMono/`
+and leaves edited files, backups and other font families alone.
 
 `cup` checks all four copies. Run `upfont` to update them or restore missing
 files. A different pre-existing or edited font is saved as `<filename>.bak`

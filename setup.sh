@@ -229,11 +229,11 @@ printfc "$BLUE" "\n>Downloading Nerd Font"
 
 _font_setup
 case $? in
-    0) printfc "$GREEN" "Termux font installed and four styles copied to ~/storage/shared/Fonts/." ;;
+    0) printfc "$GREEN" "Termux font installed and four styles copied to ~/storage/shared/Fonts/MartianMono/." ;;
     1) printfc "$GREEN" "Termux and shared fonts already up to date." ;;
     4) _fail "Font path occupied. Kept existing files." ;;
     5) _fail "Using cached font. Could not verify latest version." ;;
-    6) _fail "Termux font installed. Check storage access and conflicts in ~/storage/shared/Fonts/, then run upfont." ;;
+    6) _fail "Termux font installed. Check storage access and conflicts in ~/storage/shared/Fonts/MartianMono/, then run upfont." ;;
     *) _fail "Failed to download, verify or link the font." ;;
 esac
 

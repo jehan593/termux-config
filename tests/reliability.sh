@@ -100,9 +100,9 @@ echo 'Yearwall checks passed'
     [[ ! -e $HOME/storage/shared && -L $_FONT_DEST ]]
     _font_current v1
     ln -s "$tmp/storage" "$HOME/storage/shared"
-    mkdir "$tmp/storage/Fonts"
-    regular="$tmp/storage/Fonts/MartianMonoNerdFontMono-Regular.ttf"
-    bold="$tmp/storage/Fonts/MartianMonoNerdFont-Bold.ttf"
+    mkdir -p "$tmp/storage/Fonts/MartianMono"
+    regular="$tmp/storage/Fonts/MartianMono/MartianMonoNerdFontMono-Regular.ttf"
+    bold="$tmp/storage/Fonts/MartianMono/MartianMonoNerdFont-Bold.ttf"
     echo original > "$regular"
     _font_check
     upfont > "$tmp/font-log"
@@ -111,9 +111,26 @@ echo 'Yearwall checks passed'
     cmp "$regular" "$_FONT_FILE"
     ( asset=$tmp/no-download; upfont ) > "$tmp/font-log"
     grep -q 'already up to date' "$tmp/font-log"
+
+    # An existing flat installation moves without another download.
+    root="$tmp/storage/Fonts"
+    mv "$root/MartianMono/"*.ttf "$root/"
+    mv "$regular.bak" "$root/"
+    rmdir "$root/MartianMono"
+    echo unrelated > "$root/Other.ttf"
+    _font_check
+    ( asset=$tmp/no-download; upfont ) > /dev/null
+    for name in MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf; do
+        [[ ! -e $root/$name ]]
+        cmp "$tmp/ttf/$name" "$root/MartianMono/$name"
+    done
+    [[ $(<"$root/Other.ttf") == unrelated && $(<"$root/${regular##*/}.bak") == original ]]
+    mv "$root/${regular##*/}.bak" "$regular.bak"
+    echo custom > "$root/${bold##*/}"
     rm "$bold"
     _font_check
     upfont > /dev/null
+    [[ $(<"$root/${bold##*/}") == custom ]]
     cmp "$bold" "$tmp/ttf/${bold##*/}"
     _font_check && exit 1
     [[ -L $_FONT_DEST ]]
@@ -135,7 +152,7 @@ echo 'Yearwall checks passed'
     make_fonts v2
     upfont > /dev/null
     for name in MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf; do
-        cmp "$tmp/ttf/$name" "$tmp/storage/Fonts/$name"
+        cmp "$tmp/ttf/$name" "$tmp/storage/Fonts/MartianMono/$name"
     done
     [[ $(<"$regular.bak") == original && ! -e $bold.bak ]]
     echo edited > "$regular"

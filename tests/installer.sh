@@ -68,12 +68,12 @@ install_test >> "$sandbox/log"
 [[ -L $HOME/.bashrc && $(<"$HOME/.bashrc.bak") == original ]]
 [[ -L $PREFIX/bin/shell && -f $sandbox/divert && -L $HOME/.termux/font.ttf ]]
 for name in MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf; do
-    [[ ! -L $HOME/storage/shared/Fonts/$name ]]
-    cmp "$sandbox/ttf/$name" "$HOME/storage/shared/Fonts/$name"
+    [[ ! -L $HOME/storage/shared/Fonts/MartianMono/$name ]]
+    cmp "$sandbox/ttf/$name" "$HOME/storage/shared/Fonts/MartianMono/$name"
 done
 [[ $(git config --global --get-all credential.helper) == store ]]
 reset_test >> "$sandbox/log"
-[[ -f $HOME/storage/shared/Fonts/MartianMonoNerdFont-Bold.ttf ]]
+[[ -f $HOME/storage/shared/Fonts/MartianMono/MartianMonoNerdFont-Bold.ttf ]]
 [[ ! -e $sandbox/divert && ! -e $PREFIX/etc/profile.d/termux_config.sh ]]
 [[ ! -L $PREFIX/bin/shell && $(<"$HOME/.bashrc") == original ]]
 if git config --global --get credential.helper; then exit 1; fi

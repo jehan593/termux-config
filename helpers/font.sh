@@ -6,7 +6,8 @@ source "$TERMUX_CONFIG_PATH/helpers/dotfiles-helper.sh" || return 1
 _FONT_DIR="$HOME/.config/termux-config-files/fonts"
 _FONT_FILE="$_FONT_DIR/MartianMonoNerdFontMono-Regular.ttf"
 _FONT_DEST="$HOME/.termux/font.ttf"
-_FONT_SHARED="$HOME/storage/shared/Fonts"
+_FONT_ROOT="$HOME/storage/shared/Fonts"
+_FONT_SHARED="$_FONT_ROOT/MartianMono"
 _FONT_NAMES=(MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf)
 
 _font_remote_tag() {
@@ -32,7 +33,7 @@ _font_current() {
 # Keep the last exported release and digest in private storage. A failed
 # export can then be retried without treating an older copy as a local edit.
 _font_shared_matches() {
-    local file="$_FONT_SHARED/$1" record="$_FONT_DIR/.$1.shared" tag digest actual
+    local file=$1 record="$_FONT_DIR/.${1##*/}.shared" tag digest actual
     [[ -f $file && ! -L $file && -f $record && ! -L $record ]] || return 1
     read -r tag digest < "$record" || return 1
     [[ -z ${2:-} || $tag == "$2" ]] || return 1
@@ -41,9 +42,22 @@ _font_shared_matches() {
 
 _font_shared_current() {
     local name
-    [[ -d $_FONT_SHARED && ! -L $_FONT_SHARED ]] || return 1
+    [[ -d $_FONT_SHARED && ! -L $_FONT_ROOT && ! -L $_FONT_SHARED ]] || return 1
     for name in "${_FONT_NAMES[@]}"; do
-        _font_shared_matches "$name" "$1" || return 1
+        _font_shared_matches "$_FONT_SHARED/$name" "$1" || return 1
+    done
+}
+
+# Move only verified exports from the old flat layout. Leave unrelated
+# files, backups and edited copies where the user put them.
+_font_migrate_shared() {
+    local name old dest
+    [[ -d $_FONT_ROOT && ! -L $_FONT_ROOT && ! -L $_FONT_SHARED ]] || return 0
+    for name in "${_FONT_NAMES[@]}"; do
+        old="$_FONT_ROOT/$name"
+        dest="$_FONT_SHARED/$name"
+        [[ ! -e $dest && ! -L $dest ]] && _font_shared_matches "$old" || continue
+        mkdir -p "$_FONT_SHARED" && mv -nT "$old" "$dest" || return 1
     done
 }
 
@@ -53,7 +67,7 @@ _font_export() {
     [[ ! -L $dest && ( ! -e $dest || -f $dest ) && ! -L $record &&
        ( ! -e $record || -f $record ) ]] || return 1
     if ! cmp -s "$src" "$dest"; then
-        if [[ -e $dest ]] && ! _font_shared_matches "$name"; then
+        if [[ -e $dest ]] && ! _font_shared_matches "$dest"; then
             if [[ -e $dest.bak || -L $dest.bak ]] ||
                ! cp -nT "$dest" "$dest.bak" || ! cmp -s "$dest" "$dest.bak"; then
                 printf 'Could not back up %s. Kept existing font.\n' "$dest" >&2
@@ -107,7 +121,8 @@ _font_download() (
     mv -fT "$extracted" "$_FONT_FILE" && mv -fT "$tmp/hash" "$_FONT_DIR/.sha256" &&
         _font_valid && mv -fT "$tmp/tag" "$_FONT_DIR/.version" || return 2
 
-    [[ -d $HOME/storage/shared && ! -L $_FONT_SHARED ]] && mkdir -p "$_FONT_SHARED" || return 6
+    [[ -d $HOME/storage/shared && ! -L $_FONT_ROOT && ! -L $_FONT_SHARED ]] &&
+        mkdir -p "$_FONT_SHARED" || return 6
     files[${_FONT_FILE##*/}]=$_FONT_FILE
     for name in "${_FONT_NAMES[@]}"; do
         _font_export "${files[$name]}" "$version" "$tmp/record" || failed=6
@@ -125,6 +140,7 @@ _font_setup() {
         [[ ! -L $path && ( ! -e $path || -f $path ) ]] || return 4
     done
     mkdir -p "$_FONT_DIR" "$HOME/.termux" || return 2
+    _font_migrate_shared || return 2
     if ! version=$(_font_remote_tag); then
         _font_valid || return 2
         rc=5
