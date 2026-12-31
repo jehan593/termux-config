@@ -181,10 +181,11 @@ upfont() {
     local rc=0
     _font_setup || rc=$?
     case "$rc" in
-        0) printfc "$NORD_GREEN" "Font updated." ;;
-        1) printfc "$NORD_GREEN" "Font already up to date." ;;
+        0) printfc "$NORD_GREEN" "Termux font and four styles in ~/storage/shared/Fonts/ updated." ;;
+        1) printfc "$NORD_GREEN" "Termux and shared fonts already up to date." ;;
         4) printfc "$NORD_RED" "Font path occupied. Kept existing files."; return 1 ;;
         5) printfc "$NORD_YELLOW" "Using cached font. Could not check for updates."; return 1 ;;
+        6) printfc "$NORD_RED" "Termux font installed. Check storage access and conflicts in ~/storage/shared/Fonts/, then run upfont."; return 1 ;;
         *) printfc "$NORD_RED" "Could not download, verify or link font."; return 1 ;;
     esac
 }

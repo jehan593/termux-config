@@ -8,6 +8,7 @@ Personal configuration and setup scripts for [Termux](https://termux.dev/), the 
 
 - **Configuration** — Bash, Neovim, Starship, Topgrade, and Termux settings, linked from `home/` into your home folder
 - **Nord theme** — terminal colors and matching wallpaper
+- **Martian Mono** — Mono Regular for Termux and Yearwall, plus four font files in Android's shared `Fonts` folder
 - **Services** — SSH and service startup scripts
 - **Custom tools** (installed to `$PREFIX/bin`):
   - `wpm` — manage wireproxy SOCKS5 tunnels
@@ -57,6 +58,19 @@ retains it and the service boot script.
   discards edits. Telescope loads on demand. For an existing installation run
   `:Lazy update telescope.nvim` to install the pinned version.
 
+### Shared fonts
+
+Setup and `upfont` copy Regular and Bold for both Martian Mono Nerd Font and
+Martian Mono Nerd Font Mono to `~/storage/shared/Fonts/`. Other apps can
+import these TTF files. Termux and Yearwall keep using the private Mono
+Regular file. On an existing installation, run `upfont` once to add the copies.
+
+`cup` checks all four copies. Run `upfont` to update them or restore missing
+files. A different pre-existing or edited font is saved as `<filename>.bak`
+before replacement. If that backup already exists, the updater keeps both
+files and reports the conflict. Move one aside and retry. If shared storage
+is unavailable, grant Termux storage access and rerun `upfont`.
+
 ## Reset
 
 Removes configuration links and tools, restores available backups, and lets you choose whether to remove tunnels, wallpaper setup, and SSH startup. Packages must be uninstalled separately:
@@ -83,8 +97,10 @@ Git check also keeps the directory.
 Each WPM removal saves a private, verified copy in a unique directory under
 `~/wpm-backups/`. A failed backup or shutdown keeps the service files and
 config. Yearwall updates only its exact cron entry and stops on a read error.
-Font checks verify the release, symlink and cached font checksum. The first
-run after upgrading this checkout downloads the font to establish its checksum.
+Font checks verify the release, symlink and checksums. Reset leaves the shared
+fonts, their backups and private update records in place for other apps.
+To undo the export, remove the four shared TTF files and rename any backups
+to their original names. Setup or `upfont` will export the fonts again.
 
 ## Tests
 

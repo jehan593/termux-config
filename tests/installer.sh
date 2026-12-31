@@ -13,7 +13,9 @@ mkdir -p data/wallpaper "$sandbox/ttf"
 touch data/wallpaper/wallpaper.png "$HOME/.termux_authinfo" "$PREFIX/etc/profile.d/start-services.sh"
 echo 'CLONE_REPOS=()' >> helpers/repo-list.sh
 echo original > "$HOME/.bashrc"
-printf '\000\001\000\000test' > "$sandbox/ttf/MartianMonoNerdFontMono-Regular.ttf"
+for name in MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf; do
+    printf '\000\001\000\000%s' "$name" > "$sandbox/ttf/$name"
+done
 tar -cJf "$sandbox/font.tar.xz" -C "$sandbox/ttf" .
 curl() {
     if [[ $1 == -fsILo ]]; then echo https://github.com/ryanoasis/nerd-fonts/releases/tag/v1
@@ -65,8 +67,13 @@ wait "$boot_pid"
 install_test >> "$sandbox/log"
 [[ -L $HOME/.bashrc && $(<"$HOME/.bashrc.bak") == original ]]
 [[ -L $PREFIX/bin/shell && -f $sandbox/divert && -L $HOME/.termux/font.ttf ]]
+for name in MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf; do
+    [[ ! -L $HOME/storage/shared/Fonts/$name ]]
+    cmp "$sandbox/ttf/$name" "$HOME/storage/shared/Fonts/$name"
+done
 [[ $(git config --global --get-all credential.helper) == store ]]
 reset_test >> "$sandbox/log"
+[[ -f $HOME/storage/shared/Fonts/MartianMonoNerdFont-Bold.ttf ]]
 [[ ! -e $sandbox/divert && ! -e $PREFIX/etc/profile.d/termux_config.sh ]]
 [[ ! -L $PREFIX/bin/shell && $(<"$HOME/.bashrc") == original ]]
 if git config --global --get credential.helper; then exit 1; fi

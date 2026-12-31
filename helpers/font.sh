@@ -1,10 +1,13 @@
 # _font_check returns 0 for an available update/repair, 1 for current, 2 offline.
 # _font_setup returns 0 installed, 1 current, 2 download/write failure,
-# 3 invalid asset, 4 occupied path, 5 cached font used offline.
+# 3 invalid asset, 4 occupied path, 5 cached font used offline,
+# 6 private font installed but shared copies incomplete.
 source "$TERMUX_CONFIG_PATH/helpers/dotfiles-helper.sh" || return 1
 _FONT_DIR="$HOME/.config/termux-config-files/fonts"
 _FONT_FILE="$_FONT_DIR/MartianMonoNerdFontMono-Regular.ttf"
 _FONT_DEST="$HOME/.termux/font.ttf"
+_FONT_SHARED="$HOME/storage/shared/Fonts"
+_FONT_NAMES=(MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf)
 
 _font_remote_tag() {
     local url
@@ -26,21 +29,72 @@ _font_current() {
        $(<"$_FONT_DIR/.version") == "$1" ]] && _font_valid
 }
 
+# Keep the last exported release and digest in private storage. A failed
+# export can then be retried without treating an older copy as a local edit.
+_font_shared_matches() {
+    local file="$_FONT_SHARED/$1" record="$_FONT_DIR/.$1.shared" tag digest actual
+    [[ -f $file && ! -L $file && -f $record && ! -L $record ]] || return 1
+    read -r tag digest < "$record" || return 1
+    [[ -z ${2:-} || $tag == "$2" ]] || return 1
+    actual=$(sha256sum "$file") && [[ ${actual%% *} == "$digest" ]]
+}
+
+_font_shared_current() {
+    local name
+    [[ -d $_FONT_SHARED && ! -L $_FONT_SHARED ]] || return 1
+    for name in "${_FONT_NAMES[@]}"; do
+        _font_shared_matches "$name" "$1" || return 1
+    done
+}
+
+_font_export() {
+    local src=$1 version=$2 staging=$3 name=${1##*/} tmp digest
+    local dest="$_FONT_SHARED/$name" record="$_FONT_DIR/.$name.shared"
+    [[ ! -L $dest && ( ! -e $dest || -f $dest ) && ! -L $record &&
+       ( ! -e $record || -f $record ) ]] || return 1
+    if ! cmp -s "$src" "$dest"; then
+        if [[ -e $dest ]] && ! _font_shared_matches "$name"; then
+            if [[ -e $dest.bak || -L $dest.bak ]] ||
+               ! cp -nT "$dest" "$dest.bak" || ! cmp -s "$dest" "$dest.bak"; then
+                printf 'Could not back up %s. Kept existing font.\n' "$dest" >&2
+                return 1
+            fi
+            printf 'Backed up existing font to %s.bak\n' "$dest"
+        fi
+        # Rename on the same filesystem so readers never see a partial font.
+        tmp=$(mktemp "$_FONT_SHARED/.font.XXXXXXXX") || return 1
+        if ! cp "$src" "$tmp" || ! cmp -s "$src" "$tmp" || ! mv -fT "$tmp" "$dest"; then
+            rm -f -- "$tmp"
+            return 1
+        fi
+    fi
+    digest=$(sha256sum "$src") || return 1
+    printf '%s %s\n' "$version" "${digest%% *}" > "$staging" &&
+        mv -fT "$staging" "$record"
+}
+
 _font_check() {
     local version
     version=$(_font_remote_tag) || return 2
-    if _owns_link "$_FONT_FILE" "$_FONT_DEST" && _font_current "$version"; then return 1; fi
+    if _owns_link "$_FONT_FILE" "$_FONT_DEST" && _font_current "$version" &&
+       _font_shared_current "$version"; then return 1; fi
     return 0
 }
 
 _font_download() (
-    local version=$1 tmp extracted digest
+    local version=$1 tmp extracted digest name failed=0
+    local -A files
     tmp=$(mktemp -d "$_FONT_DIR/.download.XXXXXXXX") || return 2
     trap 'rm -rf -- "$tmp"' EXIT
     curl -fsSL --max-time 120 "https://github.com/ryanoasis/nerd-fonts/releases/download/$version/MartianMono.tar.xz" \
         -o "$tmp/font.tar.xz" && tar -xf "$tmp/font.tar.xz" -C "$tmp" || return 2
-    extracted=$(find "$tmp" -type f -name "${_FONT_FILE##*/}" -print -quit) || return 3
-    [[ -s $extracted && $(od -An -tx1 -N4 "$extracted" | tr -d ' \n') == 00010000 ]] || return 3
+    # Validate the whole set before replacing any installed font.
+    for name in "${_FONT_NAMES[@]}"; do
+        extracted=$(find "$tmp" -type f -name "$name" -print -quit) || return 3
+        [[ -s $extracted && $(od -An -tx1 -N4 "$extracted" | tr -d ' \n') == 00010000 ]] || return 3
+        files[$name]=$extracted
+    done
+    extracted=${files[${_FONT_FILE##*/}]}
     digest=$(sha256sum "$extracted") || return 2
     printf '%s\n' "${digest%% *}" > "$tmp/hash" && printf '%s\n' "$version" > "$tmp/tag" || return 2
 
@@ -52,6 +106,13 @@ _font_download() (
     fi
     mv -fT "$extracted" "$_FONT_FILE" && mv -fT "$tmp/hash" "$_FONT_DIR/.sha256" &&
         _font_valid && mv -fT "$tmp/tag" "$_FONT_DIR/.version" || return 2
+
+    [[ -d $HOME/storage/shared && ! -L $_FONT_SHARED ]] && mkdir -p "$_FONT_SHARED" || return 6
+    files[${_FONT_FILE##*/}]=$_FONT_FILE
+    for name in "${_FONT_NAMES[@]}"; do
+        _font_export "${files[$name]}" "$version" "$tmp/record" || failed=6
+    done
+    return "$failed"
 )
 
 _font_setup() {
@@ -67,16 +128,18 @@ _font_setup() {
     if ! version=$(_font_remote_tag); then
         _font_valid || return 2
         rc=5
-    elif [[ ${1:-} != --force ]] && _font_current "$version"; then
+    elif [[ ${1:-} != --force ]] && _font_current "$version" && _font_shared_current "$version"; then
         rc=1
     else
-        _font_download "$version" || return $?
+        _font_download "$version" || rc=$?
+        (( rc == 0 || rc == 6 )) || return "$rc"
     fi
     _install_link "$_FONT_FILE" "$_FONT_DEST" || return 2
     return "$rc"
 }
 
 _font_cleanup() {
+    # Shared copies can be in use by other apps. Keep their update records too.
     # Leave unverified, edited or legacy caches for manual review.
     if _font_valid; then
         rm -- "$_FONT_FILE" "$_FONT_DIR/.sha256" "$_FONT_DIR/.version" || return 1

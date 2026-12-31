@@ -77,13 +77,44 @@ echo 'Repository checks passed'
 echo 'Yearwall checks passed'
 
 (
-    _font_remote_tag() { echo v1; }
+    release=v1
     asset=$tmp/asset
-    curl() { cp "$asset" "${!#}"; }
-    mkdir "$tmp/ttf"
-    printf '\000\001\000\000fake-font' > "$tmp/ttf/${_FONT_FILE##*/}"
-    tar -cJf "$tmp/asset" -C "$tmp/ttf" .
-    _font_setup
+    curl() {
+        if [[ $1 == -fsILo ]]; then
+            echo "https://github.com/ryanoasis/nerd-fonts/releases/tag/$release"
+        else
+            cp "$asset" "${!#}"
+        fi
+    }
+    mkdir "$tmp/ttf" "$HOME/storage"
+    make_fonts() {
+        for name in MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf; do
+            printf '\000\001\000\000%s-%s' "$name" "$1" > "$tmp/ttf/$name"
+        done
+        tar -cJf "$asset" -C "$tmp/ttf" .
+    }
+    make_fonts v1
+    # Missing storage must not create a fake shared folder or break Termux.
+    fails upfont > "$tmp/font-log"
+    grep -q 'Check storage access' "$tmp/font-log"
+    [[ ! -e $HOME/storage/shared && -L $_FONT_DEST ]]
+    _font_current v1
+    ln -s "$tmp/storage" "$HOME/storage/shared"
+    mkdir "$tmp/storage/Fonts"
+    regular="$tmp/storage/Fonts/MartianMonoNerdFontMono-Regular.ttf"
+    bold="$tmp/storage/Fonts/MartianMonoNerdFont-Bold.ttf"
+    echo original > "$regular"
+    _font_check
+    upfont > "$tmp/font-log"
+    grep -q 'Backed up existing font' "$tmp/font-log"
+    [[ $(<"$regular.bak") == original ]]
+    cmp "$regular" "$_FONT_FILE"
+    ( asset=$tmp/no-download; upfont ) > "$tmp/font-log"
+    grep -q 'already up to date' "$tmp/font-log"
+    rm "$bold"
+    _font_check
+    upfont > /dev/null
+    cmp "$bold" "$tmp/ttf/${bold##*/}"
     _font_check && exit 1
     [[ -L $_FONT_DEST ]]
     rm "$_FONT_FILE"
@@ -94,10 +125,30 @@ echo 'Yearwall checks passed'
     _font_setup
     [[ $(<"$_FONT_FILE.bak") == modified ]]
     _font_valid
-    _font_remote_tag() { echo v2; }
-    curl() { return 1; }
-    fails _font_setup
+    release=v2
+    # An incomplete release must not replace any working files.
+    make_fonts v2
+    tar -cJf "$asset" -C "$tmp/ttf" "${regular##*/}"
+    fails upfont > /dev/null
     _font_current v1
+    _font_shared_current v1
+    make_fonts v2
+    upfont > /dev/null
+    for name in MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf; do
+        cmp "$tmp/ttf/$name" "$tmp/storage/Fonts/$name"
+    done
+    [[ $(<"$regular.bak") == original && ! -e $bold.bak ]]
+    echo edited > "$regular"
+    _font_check
+    fails upfont > "$tmp/font-log" 2>&1
+    grep -q 'Could not back up' "$tmp/font-log"
+    [[ $(<"$regular") == edited && $(<"$regular.bak") == original ]]
+    rm "$regular"
+    upfont > /dev/null
+    release=v3
+    asset=$tmp/no-download
+    fails _font_setup 2>/dev/null
+    _font_current v2
     rm "$_FONT_DEST"
     echo personal > "$_FONT_DEST"
     _font_check
