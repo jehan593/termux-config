@@ -71,6 +71,16 @@ _sys_battery_fresh() {
         (( 10#$1 <= EPOCHSECONDS && EPOCHSECONDS - 10#$1 < _SYS_TTL ))
 }
 
+_sys_charge() {
+    local json=$1 format=$2 pct
+    [[ $json =~ ^[[:space:]]*\{.*\}[[:space:]]*$ ]] || return 1
+    [[ $json =~ \"percentage\"[[:space:]]*:[[:space:]]*([0-9]{1,3})[[:space:]]*[,}] ]] || return 1
+    pct=${BASH_REMATCH[1]}
+    (( 10#$pct <= 100 )) || return 1
+    [[ $json =~ \"status\"[[:space:]]*:[[:space:]]*\"([a-zA-Z_[:space:]]+)\" ]] || return 1
+    printf "$format" "$pct" "${BASH_REMATCH[1],,}"
+}
+
 _sys_refresh() (
     # A second shell can reuse the first refresh once the lock is released.
     flock -w 5 9 || return 1
@@ -78,17 +88,12 @@ _sys_refresh() (
     [[ -f $_SYS_CACHE ]] && mapfile -t saved < "$_SYS_CACHE"
     if [[ -n ${saved[1]-} ]] && _sys_battery_fresh "${saved[0]-}"; then return 0; fi
 
-    local tmp pct state json
+    local tmp charge
     tmp=$(mktemp "$_SYS_CACHE_DIR/.batt.XXXXXXXX") || return 1
     trap 'rm -f "$tmp"' EXIT
     timeout 4 termux-battery-status 9>&- > "$tmp" || return 1
-    json=$(<"$tmp")
-    [[ $json =~ \"percentage\"[[:space:]]*:[[:space:]]*([0-9]{1,3})[[:space:]]*[,}] ]] || return 1
-    pct=${BASH_REMATCH[1]}
-    (( 10#$pct <= 100 )) || return 1
-    [[ $json =~ \"status\"[[:space:]]*:[[:space:]]*\"([a-zA-Z_[:space:]]+)\" ]] || return 1
-    state=${BASH_REMATCH[1],,}
-    printf '%s\n%s%% (%s)\n' "$EPOCHSECONDS" "$pct" "$state" > "$tmp" &&
+    charge=$(_sys_charge "$(<"$tmp")" '%s%% (%s)') || return 1
+    printf '%s\n%s\n' "$EPOCHSECONDS" "$charge" > "$tmp" &&
         mv -fT "$tmp" "$_SYS_CACHE"
 ) 9>"$_SYS_CACHE_DIR/api.lock" 2>/dev/null
 
@@ -179,29 +184,57 @@ _syscheck_row() {
     printfc "$color" "  %s  %-14s %s" "$icon" "$label" "$value"
 }
 
+_syscheck_config() {
+    local fd pid file status
+    local -a files=()
+    # Keep partial results and the scan's exit status, even with newlines in paths.
+    exec {fd}< <(find "$PREFIX/etc" -name '*.dpkg-*' -print0 2>/dev/null)
+    pid=$!
+    mapfile -d '' -t files <&"$fd"
+    exec {fd}<&-
+    if ! wait "$pid"; then
+        status="scan incomplete · ${#files[@]} file(s) found"
+    elif (( ${#files[@]} )); then
+        status="${#files[@]} dpkg file(s) to review"
+    else
+        _syscheck_row ok Config "no leftover files"
+        return
+    fi
+    _syscheck_row warn Config "$status"
+    for file in "${files[@]}"; do
+        printfc "$NORD_SNOW_1" "       %q" "$file"
+    done
+}
+
 syscheck() {
-    local bad=0 warn=0 pct mnt avail used count
+    local bad=0 warn=0 disk pct avail used memory
     local batt_file="$_SYS_CACHE_DIR/.syscheck-batt.$BASHPID"
-    local bpct bstate bhealth btemp mt mu st su mpct
+    local json charge bhealth btemp mt= mu= st= su= mpct
 
     mkdir -p "$_SYS_CACHE_DIR"
 
     printfc "$NORD_BLUE" "\n>Storage"
-    while read -r pct mnt avail; do
+    if disk=$(LC_ALL=C df -Ph /data 2>/dev/null) &&
+       read -r pct avail < <(awk 'NR==2 {print $5, $4}' <<< "$disk") &&
+       [[ $pct =~ ^[0-9]+%$ && $avail =~ ^[0-9] ]]; then
         used=${pct%\%}
         if (( used >= 95 )); then
-            _syscheck_row bad "$mnt" "$pct used · $avail free"
+            _syscheck_row bad /data "$pct used · $avail free"
         elif (( used >= 85 )); then
-            _syscheck_row warn "$mnt" "$pct used · $avail free"
+            _syscheck_row warn /data "$pct used · $avail free"
         else
-            _syscheck_row ok "$mnt" "$pct used · $avail free"
+            _syscheck_row ok /data "$pct used · $avail free"
         fi
-    done < <(df -h /data 2>/dev/null | awk 'NR==2 {print $5, "/data", $4}')
+    else
+        _syscheck_row warn /data "could not read disk usage"
+    fi
 
     printfc "$NORD_BLUE" "\n>Memory"
-    read -r mt mu < <(free -m | awk '/^Mem:/ {print $2, $3}')
-    read -r st su < <(free -m | awk '/^Swap:/ {print $2, $3}')
-    if (( mt > 0 )); then
+    if memory=$(LC_ALL=C free -m 2>/dev/null); then
+        read -r mt mu < <(awk '/^Mem:/ {print $2, $3}' <<< "$memory") || :
+        read -r st su < <(awk '/^Swap:/ {print $2, $3}' <<< "$memory") || :
+    fi
+    if [[ $mt =~ ^[1-9][0-9]*$ && $mu =~ ^[0-9]+$ ]]; then
         mpct=$(( mu * 100 / mt ))
         if (( mpct >= 90 )); then
             _syscheck_row warn "RAM" "$mpct% used · $mu / $mt MiB"
@@ -211,22 +244,31 @@ syscheck() {
     else
         _syscheck_row warn "RAM" "could not read memory info"
     fi
-    _syscheck_row info "Swap" "$su / ${st:-0} MiB used"
+    if [[ $st =~ ^[0-9]+$ && $su =~ ^[0-9]+$ ]]; then
+        _syscheck_row info "Swap" "$su / $st MiB used"
+    else
+        _syscheck_row warn "Swap" "could not read swap info"
+    fi
 
     printfc "$NORD_BLUE" "\n>Battery"
     if _sys_api "$batt_file" 4 termux-battery-status && [[ -s $batt_file ]]; then
-        bpct=$(awk -F'[:,]' '/percentage/ {gsub(/ /,"",$2); print $2}' "$batt_file")
-        bstate=$(awk -F'"' '/"status"/ {print tolower($4)}' "$batt_file")
-        bhealth=$(awk -F'"' '/"health"/ {print $4}' "$batt_file")
-        btemp=$(awk -F'[:,]' '/temperature/ {gsub(/ /,"",$2); print $2}' "$batt_file")
-        _syscheck_row ok "Charge" "${bpct}% · $bstate"
+        json=$(<"$batt_file")
+        if charge=$(_sys_charge "$json" '%s%% · %s'); then
+            _syscheck_row ok "Charge" "$charge"
+        else
+            _syscheck_row warn "Charge" "could not read battery charge"
+        fi
+        bhealth=unknown
+        if [[ $json =~ \"health\"[[:space:]]*:[[:space:]]*\"([a-zA-Z_[:space:]]+)\" ]]; then
+            bhealth=${BASH_REMATCH[1]}
+        fi
         if [[ "$bhealth" == GOOD ]]; then
             _syscheck_row ok "Health" "${bhealth,,}"
         else
-            _syscheck_row warn "Health" "${bhealth:-unknown}"
+            _syscheck_row warn "Health" "$bhealth"
         fi
-        if [[ -n "$btemp" ]]; then
-            btemp=${btemp%.*}
+        if [[ $json =~ \"temperature\"[[:space:]]*:[[:space:]]*(-?[0-9]+)(\.[0-9]+)?[[:space:]]*[,}] ]]; then
+            btemp=${BASH_REMATCH[1]}
             if (( btemp >= 45 )); then
                 _syscheck_row bad "Temperature" "$btemp°C"
             elif (( btemp >= 40 )); then
@@ -234,6 +276,8 @@ syscheck() {
             else
                 _syscheck_row ok "Temperature" "$btemp°C"
             fi
+        else
+            _syscheck_row warn "Temperature" "could not read battery temperature"
         fi
     else
         _syscheck_row warn "Battery" "unavailable (is termux-api installed?)"
@@ -241,12 +285,7 @@ syscheck() {
     rm -f "$batt_file"
 
     printfc "$NORD_BLUE" "\n>System"
-    count=$(find "$PREFIX/etc" -name '*.dpkg-*' 2>/dev/null | wc -l)
-    if (( count > 0 )); then
-        _syscheck_row warn "Config" "$count old config backup(s) (*.dpkg-old), review or delete"
-    else
-        _syscheck_row ok "Config" "no leftover files"
-    fi
+    _syscheck_config
 
     printfc "$NORD_POLAR_4" "\n──────────────────────────────────────────────"
     if (( bad == 0 && warn == 0 )); then

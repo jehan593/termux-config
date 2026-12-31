@@ -45,6 +45,9 @@ retains it and the service boot script.
   Once a reading expires, the banner waits for a new one and shows `N/A`
   if the request fails. Use `sys` to redraw the banner in an existing
   session or `syscheck` to request a live battery reading.
+- `syscheck` warns about incomplete checks and lists each `*.dpkg-*` file
+  under `$PREFIX/etc`. Review each file against its active config before
+  moving an unwanted backup to `trash`. Use `trashres` to restore it.
 - Bash caches Starship and zoxide initialization under
   `~/.cache/termux-config/`. To rebuild, remove `starship.bash` and
   `zoxide.bash` from that directory and open a new shell.
@@ -112,6 +115,8 @@ local Git repositories and simulated services.
 
 ```bash
 bash tests/backups.sh
+bash tests/banner.sh
 bash tests/installer.sh
 bash tests/reliability.sh
+bash tests/syscheck.sh
 ```
