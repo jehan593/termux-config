@@ -46,8 +46,6 @@ dpkg-divert() {
 install_test() (set +eu; source setup.sh <<< y)
 reset_test() (set +eu; source reset.sh <<< $'y\ny')
 boot="$HOME/.termux/boot/10-services.sh"
-mkdir -p "${boot%/*}"
-printf '#!%s/bin/sh\nsource %s/etc/profile.d/start-services.sh\n' "$PREFIX" "$PREFIX" > "$boot"
 # The boot task must stay attached and use the same supervisor as logins.
 printf '#!%s\n' "$BASH" > "$PREFIX/bin/start-stop-daemon"
 cat >> "$PREFIX/bin/start-stop-daemon" <<'EOF'

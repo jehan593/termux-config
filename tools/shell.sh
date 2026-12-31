@@ -27,31 +27,11 @@ open_shell() {
     "$SHELL_RISH"
 }
 
-# Patch a rish script so its app id points at Termux. Modern exports use
-# `RISH_APPLICATION_ID="PKG"`, older ones a bare `PKG="..."` line — handle both,
-# and both the `PKG` placeholder and an already-set (possibly wrong) value.
-# Returns 1 if no app id line was found to patch.
-_set_app_id() {
-    local file="$1"
-    if grep -q 'RISH_APPLICATION_ID=' "$file"; then
-        sed -i 's/RISH_APPLICATION_ID="[^"]*"/RISH_APPLICATION_ID="com.termux"/' "$file"
-        sed -i "s/RISH_APPLICATION_ID='[^']*'/RISH_APPLICATION_ID='com.termux'/" "$file"
-        printfc "$NORD_YELLOW" "Set RISH_APPLICATION_ID to com.termux in %s." "$(basename "$file")"
-        return 0
-    fi
-    if grep -qE '^\s*PKG=' "$file"; then
-        sed -i 's/^\([[:space:]]*\)PKG="[^"]*"/\1PKG="com.termux"/' "$file"
-        printfc "$NORD_YELLOW" "Set application id to com.termux in %s." "$(basename "$file")"
-        return 0
-    fi
-    return 1
-}
-
 # Copy the two exported Shizuku files out of ~/storage/shared/Download/rish/
 # into $PREFIX/bin, fixing the application id and permissions so `rish` works
 # with Termux (uid 2000). Returns 0 on success.
 install_rish() {
-    local export_dir rish_src dex_src
+    local export_dir rish_src dex_src tmp
 
     printfc "$NORD_BLUE" "\n>Locating Shizuku files"
     printfc "$NORD_SNOW_1" "Export them first: Shizuku app → 'Use Shizuku in terminal apps' → 'Export files'."
@@ -74,16 +54,20 @@ install_rish() {
         return 1
     fi
 
-    # 1. Point the rish script at Termux.
+    # Set the app ID only in the installed copy.
     printfc "$NORD_BLUE" "\n>Installing"
-    _set_app_id "$rish_src"
-
-    # 2. Copy both files into $PREFIX/bin.
-    cp "$rish_src" "$SHELL_RISH" || { printfc "$NORD_RED" "Failed to copy rish."; return 1; }
+    tmp=$(mktemp "$PREFIX/bin/.rish.XXXXXXXX") || return 1
+    if ! sed -e 's/RISH_APPLICATION_ID="[^"]*"/RISH_APPLICATION_ID="com.termux"/' \
+             -e "s/RISH_APPLICATION_ID='[^']*'/RISH_APPLICATION_ID=\"com.termux\"/" "$rish_src" > "$tmp" ||
+       ! grep -Fq 'RISH_APPLICATION_ID="com.termux"' "$tmp" ||
+       ! chmod 755 "$tmp" || ! mv -fT "$tmp" "$SHELL_RISH"; then
+        rm -f -- "$tmp"
+        printfc "$NORD_RED" "Could not install rish. Check the Shizuku export and RISH_APPLICATION_ID."
+        return 1
+    fi
     cp "$dex_src" "$SHELL_DEX" || { printfc "$NORD_RED" "Failed to copy rish_shizuku.dex."; return 1; }
-    chmod 755 "$SHELL_RISH"
 
-    # 3. On Android 14+ app_process refuses to load a writable dex, so drop
+    # On Android 14+ app_process refuses to load a writable dex, so drop
     #    the write bit (Termux owns this file and is allowed to).
     chmod 444 "$SHELL_DEX" 2>/dev/null
 
@@ -113,9 +97,6 @@ setup_shell() {
         install_rish || { echo ""; return 1; }
     else
         printfc "$NORD_GREEN" "rish already installed."
-        # Re-apply the app id; an earlier broken run may have left the
-        # placeholder (PKG) in place, which makes rish fail to connect.
-        _set_app_id "$SHELL_RISH" || true
     fi
 
     if _verify_shizuku; then
@@ -142,7 +123,7 @@ setup_shell() {
         printfc "$NORD_RED" "Still not responding."
         [ -n "$_SHELL_ERR" ] && printfc "$NORD_YELLOW" "rish said: %s" "$_SHELL_ERR"
         printfc "$NORD_RED" "Common causes:"
-        printfc "$NORD_RED" "  - RISH_APPLICATION_ID mismatch (re-run 'shell setup' to fix the id)."
+        printfc "$NORD_RED" "  - RISH_APPLICATION_ID must be com.termux in %s." "$SHELL_RISH"
         printfc "$NORD_RED" "  - The Shizuku server is not running for this app (open Shizuku, start it)."
         printfc "$NORD_RED" "  - Battery optimization blocking the connection (disable for Termux + Shizuku)."
         echo ""

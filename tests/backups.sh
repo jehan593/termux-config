@@ -38,7 +38,7 @@ unset -f ln
 sv-disable() { touch "$HOME/$1/down"; }
 sv() { echo "down: $2: 1s"; }
 mkdir "$HOME/wpm-backups"
-echo legacy > "$HOME/wpm-backups/test.conf"
+echo personal > "$HOME/wpm-backups/test.conf"
 for version in first latest; do
     mkdir "$HOME/test-wpm"
     _wpm_runner "$HOME/test.conf" > "$HOME/test-wpm/run"
@@ -47,7 +47,7 @@ for version in first latest; do
     [[ $(<"$_WPM_BACKUP") == "$version" && $(stat -c %a "$_WPM_BACKUP") == 600 ]]
     [[ ! -e $HOME/test-wpm && ! -e $HOME/test.conf ]]
 done
-[[ $(<"$HOME/wpm-backups/test.conf") == legacy ]]
+[[ $(<"$HOME/wpm-backups/test.conf") == personal ]]
 [[ $(find "$HOME/wpm-backups" -name test.conf | wc -l) == 3 ]]
 mkdir "$HOME/test-wpm"
 echo pending > "$HOME/test.conf"

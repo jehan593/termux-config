@@ -55,17 +55,16 @@ retains it and the service boot script.
   reset return a nonzero status on failure.
 - Optional commands check their dependencies on use.
 - In Neovim, Space then q quits with unsaved-change protection. Space then Q
-  discards edits. Telescope loads on demand. For an existing installation run
-  `:Lazy update telescope.nvim` to install the pinned version.
+  discards edits. Telescope loads on demand.
+- `shell setup` uses a Shizuku export with `RISH_APPLICATION_ID`. It sets the
+  ID in the installed copy and leaves the downloaded script untouched.
 
 ### Shared fonts
 
 Setup and `upfont` copy Regular and Bold for both Martian Mono Nerd Font and
 Martian Mono Nerd Font Mono to `~/storage/shared/Fonts/MartianMono/`. Other apps can
 import these TTF files. Termux and Yearwall keep using the private Mono
-Regular file. On an existing installation, run `upfont` once to add the copies.
-It moves verified copies from the old `Fonts/` location into `MartianMono/`
-and leaves edited files, backups and other font families alone.
+Regular file.
 
 `cup` checks all four copies. Run `upfont` to update them or restore missing
 files. A different pre-existing or edited font is saved as `<filename>.bak`
@@ -86,7 +85,9 @@ bash reset.sh
 Setup keeps one original per dotfile at `<path>.bak` and leaves correct links alone.
 An existing backup, unrelated symlink or directory blocks replacement. Resolve
 conflicts manually and rerun setup. Reset restores the original only when the
-link points to this checkout. It leaves edited profile and boot scripts in place.
+link points to this checkout. Setup and reset only manage profile and boot
+scripts that match the current templates. They report conflicts and leave
+other versions in place.
 Setup uses Git's plain-text `store` helper only if no global helper is configured.
 Reset uses records under `~/.config/termux-config-files/setup/` to undo Git values
 added by setup. It leaves pre-existing helpers alone.

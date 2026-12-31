@@ -33,7 +33,7 @@ _font_current() {
 # Keep the last exported release and digest in private storage. A failed
 # export can then be retried without treating an older copy as a local edit.
 _font_shared_matches() {
-    local file=$1 record="$_FONT_DIR/.${1##*/}.shared" tag digest actual
+    local file="$_FONT_SHARED/$1" record="$_FONT_DIR/.$1.shared" tag digest actual
     [[ -f $file && ! -L $file && -f $record && ! -L $record ]] || return 1
     read -r tag digest < "$record" || return 1
     [[ -z ${2:-} || $tag == "$2" ]] || return 1
@@ -44,20 +44,7 @@ _font_shared_current() {
     local name
     [[ -d $_FONT_SHARED && ! -L $_FONT_ROOT && ! -L $_FONT_SHARED ]] || return 1
     for name in "${_FONT_NAMES[@]}"; do
-        _font_shared_matches "$_FONT_SHARED/$name" "$1" || return 1
-    done
-}
-
-# Move only verified exports from the old flat layout. Leave unrelated
-# files, backups and edited copies where the user put them.
-_font_migrate_shared() {
-    local name old dest
-    [[ -d $_FONT_ROOT && ! -L $_FONT_ROOT && ! -L $_FONT_SHARED ]] || return 0
-    for name in "${_FONT_NAMES[@]}"; do
-        old="$_FONT_ROOT/$name"
-        dest="$_FONT_SHARED/$name"
-        [[ ! -e $dest && ! -L $dest ]] && _font_shared_matches "$old" || continue
-        mkdir -p "$_FONT_SHARED" && mv -nT "$old" "$dest" || return 1
+        _font_shared_matches "$name" "$1" || return 1
     done
 }
 
@@ -67,7 +54,7 @@ _font_export() {
     [[ ! -L $dest && ( ! -e $dest || -f $dest ) && ! -L $record &&
        ( ! -e $record || -f $record ) ]] || return 1
     if ! cmp -s "$src" "$dest"; then
-        if [[ -e $dest ]] && ! _font_shared_matches "$dest"; then
+        if [[ -e $dest ]] && ! _font_shared_matches "$name"; then
             if [[ -e $dest.bak || -L $dest.bak ]] ||
                ! cp -nT "$dest" "$dest.bak" || ! cmp -s "$dest" "$dest.bak"; then
                 printf 'Could not back up %s. Kept existing font.\n' "$dest" >&2
@@ -140,11 +127,10 @@ _font_setup() {
         [[ ! -L $path && ( ! -e $path || -f $path ) ]] || return 4
     done
     mkdir -p "$_FONT_DIR" "$HOME/.termux" || return 2
-    _font_migrate_shared || return 2
     if ! version=$(_font_remote_tag); then
         _font_valid || return 2
         rc=5
-    elif [[ ${1:-} != --force ]] && _font_current "$version" && _font_shared_current "$version"; then
+    elif _font_current "$version" && _font_shared_current "$version"; then
         rc=1
     else
         _font_download "$version" || rc=$?
@@ -156,7 +142,7 @@ _font_setup() {
 
 _font_cleanup() {
     # Shared copies can be in use by other apps. Keep their update records too.
-    # Leave unverified, edited or legacy caches for manual review.
+    # Leave unverified or edited files for manual review.
     if _font_valid; then
         rm -- "$_FONT_FILE" "$_FONT_DIR/.sha256" "$_FONT_DIR/.version" || return 1
         rmdir --ignore-fail-on-non-empty "$_FONT_DIR" || return 1

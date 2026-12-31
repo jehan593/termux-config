@@ -112,25 +112,9 @@ echo 'Yearwall checks passed'
     ( asset=$tmp/no-download; upfont ) > "$tmp/font-log"
     grep -q 'already up to date' "$tmp/font-log"
 
-    # An existing flat installation moves without another download.
-    root="$tmp/storage/Fonts"
-    mv "$root/MartianMono/"*.ttf "$root/"
-    mv "$regular.bak" "$root/"
-    rmdir "$root/MartianMono"
-    echo unrelated > "$root/Other.ttf"
-    _font_check
-    ( asset=$tmp/no-download; upfont ) > /dev/null
-    for name in MartianMonoNerdFont{Mono,}-{Regular,Bold}.ttf; do
-        [[ ! -e $root/$name ]]
-        cmp "$tmp/ttf/$name" "$root/MartianMono/$name"
-    done
-    [[ $(<"$root/Other.ttf") == unrelated && $(<"$root/${regular##*/}.bak") == original ]]
-    mv "$root/${regular##*/}.bak" "$regular.bak"
-    echo custom > "$root/${bold##*/}"
     rm "$bold"
     _font_check
     upfont > /dev/null
-    [[ $(<"$root/${bold##*/}") == custom ]]
     cmp "$bold" "$tmp/ttf/${bold##*/}"
     _font_check && exit 1
     [[ -L $_FONT_DEST ]]
@@ -246,3 +230,28 @@ MOCK
     [[ $(wc -l < "$HOME/calls") == 5 ]]
 )
 echo 'Shell startup checks passed'
+
+# Exercise shell setup with a local Shizuku export and a simulated shell UID.
+(
+    export PATH="$PREFIX/bin:$PATH"
+    dir="$HOME/storage/shared/Download/rish"
+    mkdir -p "$dir"
+    touch "$PREFIX/bin/fzf" "$dir/rish_shizuku.dex"
+    chmod +x "$PREFIX/bin/fzf"
+    echo invalid > "$dir/rish"
+    fails bash tools/shell.sh setup <<< y > /dev/null
+    [[ ! -e $PREFIX/bin/rish && ! -e $PREFIX/bin/rish_shizuku.dex ]]
+    printf '#!%s\n' "$BASH" > "$dir/rish"
+    cat >> "$dir/rish" <<'MOCK'
+export RISH_APPLICATION_ID="PKG" && export MANAGER_APPLICATION_ID="manager"
+[[ $RISH_APPLICATION_ID == com.termux && $MANAGER_APPLICATION_ID == manager ]] || exit 1
+[[ $* == '-c id -u' ]] && echo 2000
+MOCK
+    bash tools/shell.sh setup <<< y > /dev/null
+    grep -Fq 'RISH_APPLICATION_ID="PKG"' "$dir/rish"
+    [[ $(stat -c %a "$PREFIX/bin/rish_shizuku.dex") == 444 ]]
+    inode=$(stat -c %i "$PREFIX/bin/rish")
+    bash tools/shell.sh setup </dev/null > /dev/null
+    [[ $(stat -c %i "$PREFIX/bin/rish") == "$inode" ]]
+)
+echo 'Shizuku setup checks passed'

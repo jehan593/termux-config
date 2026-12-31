@@ -39,35 +39,22 @@ exec "$PREFIX/bin/start-stop-daemon" --start --quiet --oknodo --make-pidfile \
 BOOT
 }
 
-_legacy_text() {
-    case $1 in
-        _boot_text) printf '#!%s/bin/sh\nsource %s/etc/profile.d/start-services.sh\n' "$PREFIX" "$PREFIX" ;;
-        _profile_text) printf '# Global Configuration Path Environment Variable\nexport TERMUX_CONFIG_PATH="%s"\n' "$CONFIG_PATH" ;;
-        *) return 1 ;;
-    esac
-}
-
-# Migrate only an exact match for a previous template, including final newline.
+# Only manage files matching the current template, including the final newline.
 _generated_file() {
-    local action=$1 dest=$2 generator=$3 tmp replace=0
+    local action=$1 dest=$2 generator=$3 tmp
     if [[ -e $dest || -L $dest ]]; then
         [[ -f $dest && ! -L $dest ]] || return 1
-        if ! "$generator" | cmp -s - "$dest"; then
-            _legacy_text "$generator" | cmp -s - "$dest" || return 1
-            replace=1
-        fi
+        "$generator" | cmp -s - "$dest" || return 1
         if [[ $action == reset ]]; then rm -- "$dest"; return; fi
-        if (( ! replace )); then [[ -x $dest ]]; return; fi
+        [[ -x $dest ]]
+        return
     fi
     [[ $action == setup ]] || return 0
     mkdir -p "${dest%/*}" || return 1
     tmp=$(mktemp "$dest.XXXXXXXX") || return 1
-    if "$generator" > "$tmp" && chmod 755 "$tmp"; then
-        if (( replace )); then
-            _legacy_text "$generator" | cmp -s - "$dest" && mv -fT "$tmp" "$dest" && return 0
-        elif mv -nT "$tmp" "$dest" && [[ ! -e $tmp ]]; then
-            return 0
-        fi
+    if "$generator" > "$tmp" && chmod 755 "$tmp" &&
+       mv -nT "$tmp" "$dest" && [[ ! -e $tmp ]]; then
+        return 0
     fi
     rm -f "$tmp"
     return 1
