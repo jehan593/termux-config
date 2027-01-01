@@ -1,3 +1,25 @@
+# Only change the SOCKS binding in the private copy. Preserve the requested
+# port check and reject ambiguous sections before creating a service.
+_wpm_config() {
+    LC_ALL=C awk -v port="$2" '
+        { sub(/\r$/, ""); line = tolower($0) }
+        line ~ /^[ \t]*\[/ {
+            socks = (line ~ /^[ \t]*\[socks5\]/)
+            if (socks && ++sections > 1) exit 1
+        }
+        socks && line ~ /^[ \t]*bindaddress[ \t]*=/ {
+            if (++bindings > 1 || line !~ (":" port "[ \t]*$")) exit 1
+            print "BindAddress = 127.0.0.1:" port
+            next
+        }
+        { print }
+        END {
+            if (!NR || (sections && !bindings)) exit 1
+            if (!sections) print "\n[Socks5]\nBindAddress = 127.0.0.1:" port
+        }
+    ' < "$1"
+}
+
 # Only operate on service directories containing our exact generated runner.
 _wpm_runner() {
     printf '#!/data/data/com.termux/files/usr/bin/sh\nexec wireproxy -s -c "%s" 2>&1\n' "$1"

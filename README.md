@@ -54,6 +54,13 @@ retains it and the service boot script.
 - `cup` checks packages, the Martian Mono font and Git repositories concurrently.
 - `upp` upgrades packages after a successful refresh. `upfont`, `uprep` and
   `upc` update the font, shared clones and this checkout respectively.
+- For shared clones, `cup` and `uprep` check the repository root, origin URL
+  and tracking remote before fetching. If Git hits a conflict while restoring
+  local edits, `upc` and `uprep` report failure. Check `git status` and
+  `git stash list` in the affected checkout before resolving the conflict.
+- `wpm add` binds SOCKS5 to `127.0.0.1` in the installed copy and leaves the
+  source file untouched. If the source includes a SOCKS5 section, its port
+  must match the requested port. Existing tunnels keep their settings.
 - `upall` runs all four and lists failed steps. Update commands, setup and
   reset return a nonzero status on failure.
 - Optional commands check their dependencies on use.
@@ -119,4 +126,6 @@ bash tests/banner.sh
 bash tests/installer.sh
 bash tests/reliability.sh
 bash tests/syscheck.sh
+bash tests/updates.sh
+bash tests/wpm.sh
 ```

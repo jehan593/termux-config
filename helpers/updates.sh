@@ -46,11 +46,33 @@ _package_updates() {
     _print_upgradable "$pending"
 }
 
-_git_behind_status() {
-    local path=$1 behind
+# Git can exit successfully even when reapplying an autostash left conflicts.
+_git_check_index() {
+    local path=$1 unmerged
     if [[ ! -d $path/.git && ! -f $path/.git ]]; then
         echo "missing checkout"
-    elif ! GIT_TERMINAL_PROMPT=0 timeout -k 2 15 git -C "$path" fetch --quiet </dev/null 2>/dev/null; then
+    elif ! unmerged=$(git -C "$path" ls-files --unmerged 2>/dev/null); then
+        echo "could not check Git index"
+    elif [[ -n $unmerged ]]; then
+        echo "unresolved conflicts, check git status and git stash list"
+    else
+        return 0
+    fi
+    return 1
+}
+
+_git_behind_status() {
+    local path=$1 expected=$2 behind branch
+    _git_check_index "$path" || return 1
+    if [[ -n $expected ]]; then
+        if ! _repo_matches "$path" "$expected" ||
+           ! branch=$(git -C "$path" branch --show-current) || [[ -z $branch ]] ||
+           [[ $(git -C "$path" config --get "branch.$branch.remote") != origin ]]; then
+            echo "unexpected checkout or upstream"
+            return 1
+        fi
+    fi
+    if ! GIT_TERMINAL_PROMPT=0 timeout -k 2 15 git -C "$path" fetch --quiet </dev/null 2>/dev/null; then
         echo "fetch failed or timed out"
     elif ! behind=$(git -C "$path" rev-list --count 'HEAD..@{u}' 2>/dev/null) ||
          [[ ! $behind =~ ^[0-9]+$ ]]; then
@@ -67,19 +89,17 @@ _git_behind_status() {
 cup() (
     set +m
     source "$TERMUX_CONFIG_PATH/helpers/font.sh" || return 1
-    local dir failed=0 rc=0 i val hint entry url dest name
-    local -a names=("Termux Config") paths=("$TERMUX_CONFIG_PATH")
+    local dir failed=0 rc=0 i val hint entry repo_url repo_name repo_path
+    local -a names=("Termux Config")
     dir=$(mktemp -d) || return 1
     trap 'rm -rf -- "$dir"' EXIT
-    for entry in "${CLONE_REPOS[@]}"; do
-        IFS='|' read -r url dest <<< "$entry"
-        name=${url##*/}
-        names+=("${name%.git}")
-        paths+=("${dest/#\~/$HOME}/${name%.git}")
-    done
     ( _font_check || rc=$?; echo "$rc" > "$dir/font" ) &
-    for i in "${!paths[@]}"; do
-        _git_behind_status "${paths[i]}" > "$dir/$i" &
+    _git_behind_status "$TERMUX_CONFIG_PATH" "" > "$dir/0" &
+    for entry in "${CLONE_REPOS[@]}"; do
+        _repo_entry "$entry"
+        i=${#names[@]}
+        names+=("$repo_name")
+        _git_behind_status "$repo_path" "$repo_url" > "$dir/$i" &
     done
     printfc "$NORD_BLUE" "\n>Packages"
     _package_updates || failed=1
@@ -90,7 +110,7 @@ cup() (
         1) printfc "$NORD_GREEN" "Up to date." ;;
         *) printfc "$NORD_RED" "Could not check for font updates."; failed=1 ;;
     esac
-    for i in "${!paths[@]}"; do
+    for i in "${!names[@]}"; do
         printfc "$NORD_BLUE" "\n>%s" "${names[i]}"
         hint=uprep
         (( i == 0 )) && hint=upc
@@ -130,12 +150,14 @@ upall() {
 }
 
 upc() {
-    local before after
+    local before after issue
     printfc "$NORD_BLUE" "\n>Syncing Config"
-    if ! before=$(git -C "$TERMUX_CONFIG_PATH" rev-parse HEAD) ||
+    if ! issue=$(_git_check_index "$TERMUX_CONFIG_PATH") ||
+       ! before=$(git -C "$TERMUX_CONFIG_PATH" rev-parse HEAD) ||
        ! git -C "$TERMUX_CONFIG_PATH" pull --rebase --autostash ||
+       ! issue=$(_git_check_index "$TERMUX_CONFIG_PATH") ||
        ! after=$(git -C "$TERMUX_CONFIG_PATH" rev-parse HEAD); then
-        printfc "$NORD_RED" "Config sync failed."
+        printfc "$NORD_RED" "Config sync failed%s." "${issue:+: $issue}"
         return 1
     fi
     if [[ $before != "$after" ]]; then
@@ -145,22 +167,21 @@ upc() {
 
 uprep() {
     printfc "$NORD_BLUE" "\n>Repo Sync"
-    local entry url dest path name behind updated=0 failed=0
+    local entry repo_url repo_name repo_path behind issue updated=0 failed=0
     for entry in "${CLONE_REPOS[@]}"; do
-        IFS='|' read -r url dest <<< "$entry"
-        name=${url##*/}
-        name=${name%.git}
-        path="${dest/#\~/$HOME}/$name"
-        if ! behind=$(_git_behind_status "$path"); then
-            printfc "$NORD_RED" "Could not check %s (%s)." "$name" "$behind"
+        _repo_entry "$entry"
+        if ! behind=$(_git_behind_status "$repo_path" "$repo_url"); then
+            printfc "$NORD_RED" "Could not check %s (%s)." "$repo_name" "$behind"
             ((failed+=1))
         elif (( behind > 0 )); then
             # The upstream was fetched above. Don't pay for a second fetch.
-            if git -C "$path" rebase --autostash '@{u}'; then
-                printfc "$NORD_GREEN" "Updated %s" "$name"
+            issue=""
+            if git -C "$repo_path" rebase --autostash '@{u}' &&
+               issue=$(_git_check_index "$repo_path"); then
+                printfc "$NORD_GREEN" "Updated %s" "$repo_name"
                 ((updated+=1))
             else
-                printfc "$NORD_RED" "Failed to update %s." "$name"
+                printfc "$NORD_RED" "Failed to update %s%s." "$repo_name" "${issue:+: $issue}"
                 ((failed+=1))
             fi
         fi

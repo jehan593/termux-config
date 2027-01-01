@@ -178,11 +178,11 @@ echo 'Font checks passed'
     apt() { return 0; }
     upp
     unset -f git timeout
-    _git_behind_status "$repo" | grep -qx 0
+    _git_behind_status "$repo" "$origin" | grep -qx 0
     uprep
     echo update >> "$origin/file"
     git -C "$origin" -c user.name=test -c user.email=test@example.org commit -qam update
-    _git_behind_status "$repo" | grep -qx 1
+    _git_behind_status "$repo" "$origin" | grep -qx 1
 ) >/dev/null
 echo 'Update checks passed'
 

@@ -132,15 +132,7 @@ add_proxy() {
         return 1
     fi
 
-    local conf existing_port embedded=0
-    if grep -q '^\[Socks5\]' "$wg_path"; then
-        embedded=1
-        existing_port=$(grep "BindAddress" "$wg_path" | cut -d':' -f2)
-        if [[ $existing_port != "$proxy_port" ]]; then
-            printfc "$NORD_RED" "Embedded Socks5 port must match %s." "$proxy_port"
-            return 1
-        fi
-    fi
+    local conf tmp
     for conf in "$CONFIG_DIR"/*.conf; do
         [[ -f $conf ]] || continue
         if grep "BindAddress" "$conf" | cut -d':' -f2 | grep -Fxq "$proxy_port"; then
@@ -151,16 +143,11 @@ add_proxy() {
 
     umask 077
     mkdir -p "$CONFIG_DIR" || return 1
-    if ! (
-        set -C
-        {
-            if (( ! embedded )); then
-                printf '[Socks5]\nBindAddress = 127.0.0.1:%s\n\n' "$proxy_port" || exit 1
-            fi
-            cat -- "$wg_path"
-        } > "$FINAL_CONFIG"
-    ); then
-        printfc "$NORD_RED" "Could not create %s." "$FINAL_CONFIG"
+    tmp=$(mktemp "$CONFIG_DIR/.import.XXXXXXXX") || return 1
+    if ! _wpm_config "$wg_path" "$proxy_port" > "$tmp" ||
+       ! mv -nT "$tmp" "$FINAL_CONFIG" || [[ -e $tmp ]]; then
+        rm -f -- "$tmp"
+        printfc "$NORD_RED" "Could not import %s. An embedded Socks5 section needs one binding on port %s." "$wg_path" "$proxy_port"
         return 1
     fi
     mkdir "$SERVICE_DIR" && _wpm_runner "$FINAL_CONFIG" > "$SERVICE_DIR/run" &&
