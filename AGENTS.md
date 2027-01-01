@@ -1,5 +1,20 @@
 # Termux configuration reviews
 
+**Check Git history before every change.** Read the relevant commit messages
+and diffs for the affected files or behavior. Check tests and standing
+preferences to understand what earlier fixes protected and why previous
+approaches were dropped. Reverse a decision or retry a discarded approach
+only if the owner asks or new evidence warrants it. Explain what changed
+and verify that earlier failures stay fixed.
+
+Keep changes proportional to the task. Reuse existing configuration and
+shared helpers first. Never duplicate workflows or add speculative fallbacks,
+abstractions or recovery paths. Preserve safeguards for user data, later
+edits and failed installs. Review the diff and remove unnecessary code.
+Leave working code alone when the only benefit is fewer lines.
+
+## Review and verification
+
 Compare shared behavior with both twin projects in broad reviews. For focused
 tasks, read the relevant scripts, tests and recent commits in the affected twin.
 
